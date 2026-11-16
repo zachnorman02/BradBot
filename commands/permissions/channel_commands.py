@@ -8,7 +8,7 @@ import discord
 from discord import app_commands
 
 from commands.common import GuildOnlyGroup
-from commands.permissions.helpers import build_channel_restrictions_embed, compute_channel_visibility
+from commands.permissions.helpers import build_channel_restrictions_embed, compute_channel_visibility, member_sees_channel_via_roles
 from commands.permissions.modals import ChannelRestrictionModal
 from commands.permissions.views import ChannelRestrictionListView
 from database import db
@@ -113,15 +113,25 @@ class PermissionsChannelGroup(GuildOnlyGroup):
                     if member.bot:
                         continue
                     member_role_ids = {r.id for r in member.roles}
-                    should_block = False
+                    matches_rule = False
                     for entry in channel_restrictions:
                         has_role = entry['role_id'] in member_role_ids
                         if entry.get('mode', 'block') == 'block' and has_role:
-                            should_block = True
+                            matches_rule = True
                             break
                         if entry.get('mode') == 'require' and not has_role:
-                            should_block = True
+                            matches_rule = True
                             break
+
+                    # Only worth enforcing with a per-member overwrite if
+                    # they'd otherwise be able to see the channel at all --
+                    # denying someone who already can't see it for an
+                    # unrelated reason (e.g. missing a "stealth" role this
+                    # channel requires) is a wasted API call and overwrite
+                    # entry. Short-circuits on matches_rule, so this only
+                    # runs the extra permission check for members a rule
+                    # actually applies to.
+                    should_block = matches_rule and member_sees_channel_via_roles(channel_obj, member)
 
                     try:
                         overwrite = channel_obj.overwrites_for(member)

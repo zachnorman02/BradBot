@@ -9,6 +9,7 @@ from collections import defaultdict
 from commands.booster.helpers import (
     _apply_icon, _ensure_role_position, _degraded_colors_for_guild, find_personal_roles as _find_personal_roles,
 )
+from commands.permissions.helpers import member_sees_channel_via_roles
 from utils.logger import logger
 
 
@@ -261,17 +262,22 @@ async def handle_channel_restrictions(before: discord.Member, after: discord.Mem
             channel = after.guild.get_channel(channel_id)
             if not channel:
                 continue
-            should_block = False
+            matches_rule = False
             for r in rules:
                 mode = r.get('mode', 'block')
                 rid = r['blocking_role_id']
                 has_role = rid in role_ids
                 if mode == 'block' and has_role:
-                    should_block = True
+                    matches_rule = True
                     break
                 if mode == 'require' and not has_role:
-                    should_block = True
+                    matches_rule = True
                     break
+
+            # Only worth enforcing with a per-member overwrite if they'd
+            # otherwise be able to see the channel at all -- see
+            # restriction_apply's identical check for why.
+            should_block = matches_rule and member_sees_channel_via_roles(channel, after)
 
             try:
                 ow = channel.overwrites_for(after)

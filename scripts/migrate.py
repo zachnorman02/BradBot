@@ -1465,6 +1465,24 @@ class Migration037(Migration):
         print("   ✅ Added and backfilled enabled column on role_rules")
 
 
+class Migration038(Migration):
+    """Drop message_audit_logs -- the message edit/delete logging feature
+    was removed entirely (core/message_logging.py, database.py's
+    log_message_edit/log_message_delete, and the on_message_edit/delete
+    wiring in main.py). Nothing reads from this table (no admin command
+    ever queried it -- /admin ops auditlog is Discord's own native guild
+    audit log, a separate thing), so there's no data worth preserving.
+    """
+
+    def __init__(self):
+        super().__init__("038", "Drop message_audit_logs (feature removed)")
+
+    def up(self):
+        print("   📋 Dropping message_audit_logs...")
+        db.execute_query("DROP TABLE IF EXISTS app.message_audit_logs", fetch=False)
+        print("   ✅ Dropped message_audit_logs")
+
+
 # List of all migrations in order
 MIGRATIONS = [
     Migration001(),
@@ -1509,6 +1527,7 @@ MIGRATIONS = [
     # either way); re-enable once that table's ownership is sorted out.
     # Migration036(),
     Migration037(),  # Add enabled column to role_rules
+    Migration038(),  # Drop message_audit_logs (feature removed)
 ]
 
 def get_applied_migrations():

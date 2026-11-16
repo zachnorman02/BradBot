@@ -21,30 +21,27 @@ class BirthdayChannelGroup(app_commands.Group):
     def __init__(self):
         super().__init__(name="channel", description="Manage birthday announcement channel")
 
-    @app_commands.command(name="set", description="Set the channel for birthday announcements")
-    @app_commands.describe(channel="Channel where birthday pings will be sent")
+    @app_commands.command(name="set", description="Set or clear the channel for birthday announcements")
+    @app_commands.describe(channel="Channel where birthday pings will be sent", clear="Clear the birthday channel instead")
     @app_commands.default_permissions(manage_guild=True)
-    async def set_channel(self, interaction: discord.Interaction, channel: discord.TextChannel):
+    async def set_channel(self, interaction: discord.Interaction, channel: discord.TextChannel = None, clear: bool = False):
         if not await require_guild(interaction):
             return
         if not await has_permission_or_owner(interaction, manage_guild=True):
             await send_error(interaction, "You need Manage Server to do that.")
+            return
+
+        if clear:
+            db.set_guild_setting(interaction.guild.id, 'birthday_channel_id', '')
+            await send_success(interaction, "Birthday channel cleared.")
+            return
+
+        if not channel:
+            await send_error(interaction, "Please specify a channel, or pass clear=True to clear it.")
             return
 
         db.set_guild_setting(interaction.guild.id, 'birthday_channel_id', str(channel.id))
         await send_success(interaction, f"Birthday channel set to {channel.mention}.")
-
-    @app_commands.command(name="clear", description="Clear the birthday announcement channel")
-    @app_commands.default_permissions(manage_guild=True)
-    async def clear_channel(self, interaction: discord.Interaction):
-        if not await require_guild(interaction):
-            return
-        if not await has_permission_or_owner(interaction, manage_guild=True):
-            await send_error(interaction, "You need Manage Server to do that.")
-            return
-
-        db.set_guild_setting(interaction.guild.id, 'birthday_channel_id', '')
-        await send_success(interaction, "Birthday channel cleared.")
 
 
 class BirthdayGroup(app_commands.Group):

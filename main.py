@@ -43,9 +43,6 @@ from core import (
     handle_message_edit,
     handle_message_mirror,
     handle_reply_notification,
-    log_message_delete_event,
-    log_message_edit_event,
-    log_raw_message_delete_event,
     on_guild_update_handler,
     on_member_remove_handler,
     on_member_update_handler,
@@ -420,7 +417,6 @@ async def on_message_edit(before: discord.Message, after: discord.Message):
         # Defensive logging - ensure we never crash event handling
         logger.debug("on_message_edit event fired (could not introspect message objects)")
 
-    await log_message_edit_event(before, after)
     await handle_message_edit(before, after)
 
 
@@ -466,7 +462,6 @@ async def on_raw_message_edit(payload: discord.RawMessageUpdateEvent):
             logger.debug(f"Failed to fetch edited message {payload.message_id}: {e}")
             return
 
-        await log_message_edit_event(None, after)
         await handle_message_edit(None, after)
     except Exception as e:
         logger.error(f"on_raw_message_edit handler error: {e}")
@@ -474,14 +469,12 @@ async def on_raw_message_edit(payload: discord.RawMessageUpdateEvent):
 @bot.event
 async def on_message_delete(message: discord.Message):
     """Handle message deletions for mirrored messages"""
-    await log_message_delete_event(message)
     await handle_message_delete(message)
 
 @bot.event
 async def on_raw_message_delete(payload: discord.RawMessageDeleteEvent):
     """Clean up persistent panels when their source message is deleted."""
     try:
-        await log_raw_message_delete_event(payload)
         if payload.message_id in getattr(db, 'persistent_panel_ids', set()):
             db.delete_persistent_panel(payload.message_id)
             logger.info(f"Removed persistent panel record for message {payload.message_id}")

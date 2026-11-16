@@ -253,10 +253,27 @@ class AdminToolsGroup(GuildOnlyGroup):
 
         await interaction.followup.send("\n".join(lines), ephemeral=True)
 
-    @app_commands.command(name="mirror_add", description="Start mirroring messages from one channel to another")
+    @app_commands.command(name="mirror", description="Start or stop mirroring messages from one channel to another")
     @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(source_channel="Channel to mirror messages from", target_channel="Channel to mirror messages to")
-    async def mirror_add(self, interaction: discord.Interaction, source_channel: discord.TextChannel, target_channel: discord.TextChannel):
+    @app_commands.describe(
+        source_channel="Mirror source channel", target_channel="Mirror target channel", action="Add or remove this mirror",
+    )
+    @app_commands.choices(action=[
+        app_commands.Choice(name="Add", value="add"),
+        app_commands.Choice(name="Remove", value="remove"),
+    ])
+    async def mirror(
+        self, interaction: discord.Interaction, source_channel: discord.TextChannel,
+        target_channel: discord.TextChannel, action: app_commands.Choice[str],
+    ):
+        if action.value == "remove":
+            await interaction.response.defer(ephemeral=True)
+            db.remove_message_mirror(interaction.guild.id, source_channel.id, target_channel.id)
+            await send_success(
+                interaction, f"Removed message mirror\n• Source: {source_channel.mention}\n• Target: {target_channel.mention}"
+            )
+            return
+
         if source_channel.id == target_channel.id:
             await send_error(interaction, "Source and target channels cannot be the same.")
             return
@@ -288,16 +305,6 @@ class AdminToolsGroup(GuildOnlyGroup):
             f"Added message mirror\n• Source: {source_channel.mention}\n• Target: {target_channel.mention}\n\n"
             f"Messages sent in {source_channel.mention} will now be copied to {target_channel.mention}.\n"
             f"When the original message is edited or deleted, all mirrors will update automatically.",
-        )
-
-    @app_commands.command(name="mirror_remove", description="Stop mirroring messages between two channels")
-    @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(source_channel="Mirror source channel", target_channel="Mirror target channel")
-    async def mirror_remove(self, interaction: discord.Interaction, source_channel: discord.TextChannel, target_channel: discord.TextChannel):
-        await interaction.response.defer(ephemeral=True)
-        db.remove_message_mirror(interaction.guild.id, source_channel.id, target_channel.id)
-        await send_success(
-            interaction, f"Removed message mirror\n• Source: {source_channel.mention}\n• Target: {target_channel.mention}"
         )
 
     @app_commands.command(name="mirror_list", description="Show all message mirror configurations")
