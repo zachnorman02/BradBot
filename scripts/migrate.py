@@ -36,7 +36,7 @@ def _column_exists(table: str, column: str) -> bool:
     result = db.execute_query(
         """
         SELECT 1 FROM information_schema.columns
-        WHERE table_schema = 'main' AND table_name = %s AND column_name = %s
+        WHERE table_schema = 'app' AND table_name = %s AND column_name = %s
         """,
         (table, column),
     )
@@ -1392,7 +1392,7 @@ class Migration036(Migration):
 
         exists = db.execute_query("""
             SELECT 1 FROM information_schema.tables
-            WHERE table_schema = 'main' AND table_name = 'counting_penalties'
+            WHERE table_schema = 'app' AND table_name = 'counting_penalties'
         """)
         if not exists:
             print("   ℹ️ app.counting_penalties doesn't exist, nothing to migrate")
@@ -1542,11 +1542,11 @@ def get_applied_migrations():
         return []
 
 def _ensure_table_ownership():
-    """Make sure the connecting role owns every table in schema main before
+    """Make sure the connecting role owns every table in schema app before
     attempting any migration.
 
     app.py's on_ready does `GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA
-    main TO admin` on every bot startup, but a GRANT only covers row-level
+    app TO admin` on every bot startup, but a GRANT only covers row-level
     operations (SELECT/INSERT/UPDATE/DELETE) -- it does not make the
     grantee the table's *owner*, which is specifically what ALTER TABLE /
     DROP TABLE require. Tables created under a different connection/role
@@ -1571,7 +1571,7 @@ def _ensure_table_ownership():
     print(f"   Connected as: {current_user!r}")
 
     tables = db.execute_query(
-        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'app'"
     ) or []
     failed = []
     for (table_name,) in tables:
