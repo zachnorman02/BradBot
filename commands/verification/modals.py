@@ -1,4 +1,5 @@
-"""Modal for setting up tracked rules-agreement messages."""
+"""Modals for the verification domain: rules-agreement settings, and
+sticky-role configuration."""
 import re
 
 import discord
@@ -133,3 +134,46 @@ class VerifySettingsModal(discord.ui.Modal, title="Rules Agreement Settings"):
         logger.info(f"Rules agreement messages set by {interaction.user} with {len(verified_messages)} messages")
 
         await interaction.followup.send("✅ Updated rules-agreement settings.\n" + "\n".join(changes), ephemeral=True)
+
+
+class StickyRolesModal(discord.ui.Modal, title="Sticky Roles"):
+    """Replaces the old sticky_roles add/remove/list commands -- prefilled
+    with what's currently configured (same pattern as VerifySettingsModal),
+    so adjusting the selection and submitting replaces the whole list in
+    one step instead of three near-identical commands."""
+    roles = discord.ui.Label(
+        text="Sticky Roles",
+        description="Reassigned automatically when a member is verified, if they held the role when they last left. Replaces the whole list -- deselect a role here to stop reassigning it.",
+        component=discord.ui.RoleSelect(min_values=0, max_values=25, required=False),
+    )
+
+    def __init__(self, guild: discord.Guild, current_role_ids: list[int]):
+        super().__init__()
+        self.roles.component.default_values = [r for r in (guild.get_role(rid) for rid in current_role_ids) if r]
+
+    async def on_submit(self, interaction: discord.Interaction):
+        guild_id = interaction.guild.id
+        selected_roles = list(self.roles.component.values)
+        selected_ids = {r.id for r in selected_roles}
+        current_ids = set(db.get_verify_sticky_roles(guild_id))
+
+        added = selected_ids - current_ids
+        removed = current_ids - selected_ids
+        for role_id in added:
+            db.add_verify_sticky_role(guild_id, role_id)
+        for role_id in removed:
+            db.remove_verify_sticky_role(guild_id, role_id)
+
+        if not added and not removed:
+            await interaction.response.send_message("No changes to sticky roles.", ephemeral=True)
+            return
+
+        lines = []
+        if added:
+            lines.append("Added: " + ", ".join(r.mention for r in selected_roles if r.id in added))
+        if removed:
+            lines.append("Removed: " + ", ".join(
+                interaction.guild.get_role(rid).mention if interaction.guild.get_role(rid) else f"`{rid}`" for rid in removed
+            ))
+        logger.info(f"Sticky roles updated by {interaction.user} in {interaction.guild.name}: +{added} -{removed}")
+        await interaction.response.send_message("✅ Updated sticky roles.\n" + "\n".join(lines), ephemeral=True)

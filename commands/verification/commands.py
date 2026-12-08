@@ -10,8 +10,9 @@ from database import db
 from utils.logger import logger
 from utils.interaction_helpers import require_guild, send_error, send_success, send_info
 from commands.common import owner_or_permissions
-from commands.verification.helpers import run_rules_reaction_cleanup
-from commands.verification.modals import VerifySettingsModal
+from commands.verification.helpers import run_rules_reaction_cleanup, build_rules_check_embed
+from commands.verification.modals import VerifySettingsModal, StickyRolesModal
+from commands.verification.views import RulesCheckView
 
 
 class RulesAgreementGroup(app_commands.Group):
@@ -39,6 +40,17 @@ class RulesAgreementGroup(app_commands.Group):
             interaction.guild, current_verified_role_name, current_remove_on_verify, current_remove_on_leave, current_message_urls,
         ))
 
+    @app_commands.command(name="sticky_roles", description="Configure roles reassigned on verification if the member held them when they last left (Admin only)")
+    @owner_or_permissions(administrator=True)
+    async def sticky_roles(self, interaction: discord.Interaction):
+        """Replaces the old sticky_roles add/remove/list commands -- same
+        prefilled-modal pattern as settings, one command instead of three."""
+        if not await require_guild(interaction):
+            return
+
+        current_role_ids = db.get_verify_sticky_roles(interaction.guild.id)
+        await interaction.response.send_modal(StickyRolesModal(interaction.guild, current_role_ids))
+
     @app_commands.command(name="check", description="Check which rules messages a user has reacted to")
     @app_commands.describe(user="The user to check")
     async def check(self, interaction: discord.Interaction, user: discord.User):
@@ -52,49 +64,24 @@ class RulesAgreementGroup(app_commands.Group):
 
         await interaction.response.defer()
 
-        results = []
-        for msg_data in rules_messages:
-            try:
-                channel = interaction.guild.get_channel(msg_data['channel_id'])
-                if not channel:
-                    results.append({'reacted': False, 'error': 'Channel not found', 'jump_url': msg_data.get('jump_url', '#')})
-                    continue
+        embed = await build_rules_check_embed(interaction.guild, user)
+        await interaction.followup.send(embed=embed, view=RulesCheckView(user))
 
-                message = await channel.fetch_message(msg_data['message_id'])
-                user_reacted = False
-                user_reactions = []
-                for reaction in message.reactions:
-                    users = [u async for u in reaction.users()]
-                    if user in users:
-                        user_reacted = True
-                        user_reactions.append(str(reaction.emoji))
+    @app_commands.command(name="departed_roles", description="Show the roles a user held when they last left this server (Admin only)")
+    @app_commands.describe(user="The user to check")
+    @owner_or_permissions(administrator=True)
+    async def departed_roles(self, interaction: discord.Interaction, user: discord.User):
+        if not await require_guild(interaction):
+            return
 
-                results.append({'reacted': user_reacted, 'reactions': user_reactions, 'jump_url': message.jump_url})
-            except discord.NotFound:
-                results.append({'reacted': False, 'error': 'Message not found', 'jump_url': msg_data.get('jump_url', '#')})
-            except discord.Forbidden:
-                results.append({'reacted': False, 'error': 'No permission', 'jump_url': msg_data.get('jump_url', '#')})
+        roles = db.get_member_departure_roles(interaction.guild.id, user.id)
+        if not roles:
+            await send_info(interaction, f"No departure role snapshot for {user.mention} (they may have never left, or left before this tracking existed).", ephemeral=True)
+            return
 
-        agreed_count = sum(1 for r in results if r['reacted'])
-        total_count = len(results)
-        all_agreed = agreed_count == total_count
-
-        embed = discord.Embed(
-            title="📋 Rules Agreement Check",
-            description=f"**User:** {user.mention}\n**Status:** {agreed_count}/{total_count} messages reacted",
-            color=discord.Color.green() if all_agreed else discord.Color.orange(),
-        )
-        for i, result in enumerate(results, 1):
-            if result['reacted']:
-                status = f"✅ Agreed ({' '.join(result['reactions'])})"
-            elif 'error' in result:
-                status = f"⚠️ {result['error']}"
-            else:
-                status = "❌ Not agreed"
-            embed.add_field(name=f"Message {i}", value=f"{status}\n[Jump to message]({result['jump_url']})", inline=False)
-
-        embed.set_footer(text="✅ User has agreed to all rules!" if all_agreed else "⚠️ User has not agreed to all rules")
-        await interaction.followup.send(embed=embed)
+        left_at = roles[0]['left_at']
+        lines = [f"- {interaction.guild.get_role(r['role_id']).mention if interaction.guild.get_role(r['role_id']) else (r['role_name'] or r['role_id'])}" for r in roles]
+        await send_info(interaction, f"**{user.mention}** held these roles when they last left (at {left_at}):\n" + "\n".join(lines), ephemeral=True)
 
     @app_commands.command(name="status", description="Show current rules agreement configuration")
     async def status(self, interaction: discord.Interaction):

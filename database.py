@@ -2422,8 +2422,110 @@ class Database:
         DELETE FROM app.rules_agreement
         WHERE guild_id = %s
         """
-        
+
         self.execute_query(query, (guild_id,), fetch=False)
+
+    def record_rules_agreement(self, guild_id: int, user_id: int, message_id: int):
+        """Persist that a user reacted to a tracked rules message, independent
+        of the live reaction -- rules_reaction_cleanup_on_verify_enabled removes
+        the actual reaction once someone is verified, so /verify check needs
+        this to keep showing them as agreed afterward. Re-reacting (e.g. after
+        a rejoin) clears any prior left_at, since that's a fresh agreement."""
+        query = """
+        INSERT INTO app.rules_agreement_log (guild_id, user_id, message_id, reacted_at, left_at)
+        VALUES (%s, %s, %s, CURRENT_TIMESTAMP, NULL)
+        ON CONFLICT (guild_id, user_id, message_id) DO UPDATE SET
+            reacted_at = CURRENT_TIMESTAMP,
+            left_at = NULL
+        """
+        self.execute_query(query, (guild_id, user_id, message_id), fetch=False)
+
+    def mark_rules_agreement_left(self, guild_id: int, user_id: int):
+        """Flags a departed user's persisted rules-agreement rows as left.
+        Their prior agreement stays visible for history, but won't count
+        toward current status unless they re-react after rejoining."""
+        query = """
+        UPDATE app.rules_agreement_log
+        SET left_at = CURRENT_TIMESTAMP
+        WHERE guild_id = %s AND user_id = %s AND left_at IS NULL
+        """
+        self.execute_query(query, (guild_id, user_id), fetch=False)
+
+    def get_rules_agreement_log_for_user(self, guild_id: int, user_id: int) -> dict:
+        """Maps message_id -> left_at for a user's persisted agreement rows.
+        left_at is None while the agreement is still active (counts as
+        agreed), or a timestamp if they left the server after agreeing and
+        haven't re-reacted since (doesn't count as agreed)."""
+        query = """
+        SELECT message_id, left_at
+        FROM app.rules_agreement_log
+        WHERE guild_id = %s AND user_id = %s
+        """
+        results = self.execute_query(query, (guild_id, user_id))
+        return {row[0]: row[1] for row in results or []}
+
+    def set_member_departure_roles(self, guild_id: int, user_id: int, roles: list):
+        """Replaces a member's departure-role snapshot with their current
+        roles at the moment they leave -- always reflects the most recent
+        departure, not a running history across every departure."""
+        self.execute_query(
+            "DELETE FROM app.member_departure_roles WHERE guild_id = %s AND user_id = %s",
+            (guild_id, user_id), fetch=False,
+        )
+        if not roles:
+            return
+        query = """
+        INSERT INTO app.member_departure_roles (guild_id, user_id, role_id, role_name, left_at)
+        VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP)
+        """
+        self.execute_many(query, [(guild_id, user_id, role_id, role_name) for role_id, role_name in roles])
+
+    def get_member_departure_roles(self, guild_id: int, user_id: int) -> list:
+        """Roles a member held the last time they left this server -- lets
+        staff check this without digging through tickets, and is the
+        source of truth for sticky-role reassignment on verification."""
+        query = """
+        SELECT role_id, role_name, left_at
+        FROM app.member_departure_roles
+        WHERE guild_id = %s AND user_id = %s
+        ORDER BY role_name
+        """
+        results = self.execute_query(query, (guild_id, user_id))
+        return [{'role_id': row[0], 'role_name': row[1], 'left_at': row[2]} for row in results or []]
+
+    def clear_member_departure_role(self, guild_id: int, user_id: int, role_id: int):
+        """Removes one role from a member's departure snapshot once it's
+        been reassigned on verification, so it isn't reassigned again from
+        the same stale snapshot if they're re-verified later."""
+        self.execute_query(
+            "DELETE FROM app.member_departure_roles WHERE guild_id = %s AND user_id = %s AND role_id = %s",
+            (guild_id, user_id, role_id), fetch=False,
+        )
+
+    def add_verify_sticky_role(self, guild_id: int, role_id: int):
+        """Marks a role as "reassign on verification if the member held it
+        when they last left" -- the allow-list checked by sticky-role
+        reassignment, so nothing gets restored unless an admin opted it in."""
+        query = """
+        INSERT INTO app.verify_sticky_roles (guild_id, role_id)
+        VALUES (%s, %s)
+        ON CONFLICT (guild_id, role_id) DO NOTHING
+        """
+        self.execute_query(query, (guild_id, role_id), fetch=False)
+
+    def remove_verify_sticky_role(self, guild_id: int, role_id: int):
+        self.execute_query(
+            "DELETE FROM app.verify_sticky_roles WHERE guild_id = %s AND role_id = %s",
+            (guild_id, role_id), fetch=False,
+        )
+
+    def get_verify_sticky_roles(self, guild_id: int) -> list:
+        """Role ids configured to be reassigned on verification."""
+        results = self.execute_query(
+            "SELECT role_id FROM app.verify_sticky_roles WHERE guild_id = %s",
+            (guild_id,),
+        )
+        return [row[0] for row in results or []]
 
 # Global database instance
 db = Database()

@@ -10,6 +10,8 @@ from commands.booster.helpers import (
     _apply_icon, _ensure_role_position, _degraded_colors_for_guild, find_personal_roles as _find_personal_roles,
 )
 from commands.permissions.helpers import member_sees_channel_via_roles
+from commands.verification.helpers import mark_rules_agreement_left_on_leave
+from commands.verification.sticky_roles import snapshot_departure_roles, reassign_sticky_roles
 from utils.logger import logger
 
 
@@ -1299,7 +1301,10 @@ async def on_member_update_handler(before: discord.Member, after: discord.Member
 
     # Optionally remove rules-agreement reactions after verification
     await handle_rules_reaction_cleanup_on_verify(before, after)
-    
+
+    # Reassign configured sticky roles the member held when they last left
+    await reassign_sticky_roles(before, after)
+
     # Handle global mute role application/removal
     await handle_global_mute_role(before, after)
     
@@ -1332,8 +1337,12 @@ async def on_member_update_handler(before: discord.Member, after: discord.Member
 
 
 async def on_member_remove_handler(member: discord.Member):
-    """Handle member leave events for rules-agreement reaction cleanup."""
+    """Handle member leave events for rules-agreement reaction cleanup and
+    status tracking, and for snapshotting their roles for sticky-role
+    reassignment if they rejoin and get re-verified."""
     await handle_rules_reaction_cleanup_on_leave(member)
+    await mark_rules_agreement_left_on_leave(member)
+    await snapshot_departure_roles(member)
 
 
 # ============================================================================

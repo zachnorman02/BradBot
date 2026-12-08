@@ -32,6 +32,7 @@ from commands.registry import register_all
 from commands.admin import AdminSettingsView, CommandToggleView
 from commands.issues import IssuePanelView
 from commands.link.reactions import handle_link_message_reaction
+from commands.verification.helpers import handle_rules_agreement_reaction
 from commands.poll import PollView
 
 # Local imports - Core functionality
@@ -486,10 +487,11 @@ async def on_raw_message_delete(payload: discord.RawMessageDeleteEvent):
 
 @bot.event
 async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
-    """Handle reaction additions for starboard and the link-message
-    delete/edit/remove-embed shortcuts"""
+    """Handle reaction additions for starboard, the link-message
+    delete/edit/remove-embed shortcuts, and rules-agreement tracking"""
     await starboard.handle_raw_reaction(bot, payload)
     await handle_link_message_reaction(bot, payload)
+    await handle_rules_agreement_reaction(bot, payload)
 
 
 @bot.event

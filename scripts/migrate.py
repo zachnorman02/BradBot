@@ -1483,6 +1483,98 @@ class Migration038(Migration):
         print("   ✅ Dropped message_audit_logs")
 
 
+class Migration039(Migration):
+    """Add rules_agreement_log table.
+
+    /verify check only ever looked at the live reaction, but
+    rules_reaction_cleanup_on_verify removes that reaction the moment
+    someone is verified -- so checking (or refreshing) afterward showed
+    them as having never agreed. This table persists the fact that a user
+    reacted to a tracked rules message at the moment they do it, so
+    /verify check can still show them as agreed after the reaction itself
+    is gone.
+    """
+
+    def __init__(self):
+        super().__init__("039", "Add rules_agreement_log table for persisted per-user agreement")
+
+    def up(self):
+        print("   📋 Creating rules_agreement_log table...")
+        db.execute_query("""
+            CREATE TABLE IF NOT EXISTS app.rules_agreement_log (
+                guild_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                message_id BIGINT NOT NULL,
+                reacted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (guild_id, user_id, message_id)
+            )
+        """, fetch=False)
+        print("   ✅ Created rules_agreement_log table")
+
+
+class Migration040(Migration):
+    """Add left_at to rules_agreement_log.
+
+    /verify check now needs three states, not two: agreed, never agreed,
+    and "agreed, then left the server" (which shouldn't count as agreed
+    if they rejoin without re-reacting). Bare ADD COLUMN, no default --
+    some Aurora DSQL configs reject a DEFAULT in ALTER TABLE ADD COLUMN,
+    and NULL (still agreed) is the correct value for every existing row
+    anyway.
+    """
+
+    def __init__(self):
+        super().__init__("040", "Add left_at to rules_agreement_log")
+
+    def up(self):
+        print("   📋 Adding left_at to rules_agreement_log...")
+        db.execute_query("""
+            ALTER TABLE app.rules_agreement_log
+            ADD COLUMN IF NOT EXISTS left_at TIMESTAMP
+        """, fetch=False)
+        print("   ✅ Added left_at column to rules_agreement_log")
+
+
+class Migration041(Migration):
+    """Add member_departure_roles and verify_sticky_roles tables.
+
+    member_departure_roles snapshots the roles a member held at the exact
+    moment they left -- replaced wholesale on each departure, so it always
+    reflects the most recent leave rather than accumulating history.
+    verify_sticky_roles is the admin-configured allow-list of which roles
+    get checked against that snapshot and reassigned when a member is
+    (re-)verified, so nothing gets restored that wasn't explicitly opted
+    in (e.g. a role a mod deliberately stripped stays gone).
+    """
+
+    def __init__(self):
+        super().__init__("041", "Add member_departure_roles and verify_sticky_roles tables")
+
+    def up(self):
+        print("   📋 Creating member_departure_roles table...")
+        db.execute_query("""
+            CREATE TABLE IF NOT EXISTS app.member_departure_roles (
+                guild_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                role_id BIGINT NOT NULL,
+                role_name TEXT,
+                left_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (guild_id, user_id, role_id)
+            )
+        """, fetch=False)
+        print("   ✅ Created member_departure_roles table")
+
+        print("   📋 Creating verify_sticky_roles table...")
+        db.execute_query("""
+            CREATE TABLE IF NOT EXISTS app.verify_sticky_roles (
+                guild_id BIGINT NOT NULL,
+                role_id BIGINT NOT NULL,
+                PRIMARY KEY (guild_id, role_id)
+            )
+        """, fetch=False)
+        print("   ✅ Created verify_sticky_roles table")
+
+
 # List of all migrations in order
 MIGRATIONS = [
     Migration001(),
@@ -1528,6 +1620,9 @@ MIGRATIONS = [
     # Migration036(),
     Migration037(),  # Add enabled column to role_rules
     Migration038(),  # Drop message_audit_logs (feature removed)
+    Migration039(),  # Add rules_agreement_log table
+    Migration040(),  # Add left_at to rules_agreement_log
+    Migration041(),  # Add member_departure_roles and verify_sticky_roles tables
 ]
 
 def get_applied_migrations():
