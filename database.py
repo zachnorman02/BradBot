@@ -11,11 +11,21 @@ from psycopg2 import pool
 from dotenv import load_dotenv
 from typing import Optional
 
+from utils.logger import logger
+
 load_dotenv()
+
+# Every execute_query/execute_many call runs synchronously on whatever
+# thread calls it -- when that's the bot's event loop thread (most
+# callers), a slow call blocks Discord gateway heartbeats right along with
+# it. This doesn't fix that; it just makes a slow call visible in the logs
+# instead of showing up only as an unexplained gateway RESUME later.
+SLOW_QUERY_THRESHOLD_SECONDS = 1.0
+
 
 class Database:
     """Database connection manager for BradBot"""
-    
+
     def __init__(self):
         self.host = os.getenv('DB_HOST')
         self.port = int(os.getenv('DB_PORT', '5432'))
@@ -29,16 +39,6 @@ class Database:
     def _get_iam_token(self) -> str:
         """Generate IAM authentication token for Aurora DSQL"""
         session = boto3.Session(region_name=self.region)
-        
-        # Debug: Print AWS identity being used for authentication
-        try:
-            sts_client = session.client('sts', region_name=self.region)
-            identity = sts_client.get_caller_identity()
-            print(f"DEBUG IAM TOKEN: Using identity ARN: {identity['Arn']}")
-            print(f"DEBUG IAM TOKEN: Account: {identity['Account']}, UserId: {identity['UserId']}")
-        except Exception as e:
-            print(f"DEBUG IAM TOKEN: Failed to get caller identity: {e}")
-        
         dsql_client = session.client('dsql', region_name=self.region)
         
         # Generate authentication token
@@ -129,6 +129,7 @@ class Database:
     def execute_query(self, query: str, params: tuple = None, fetch: bool = True):
         """Execute a query and return results"""
         conn = None
+        start = time.monotonic()
         try:
             conn = self.get_connection()
             with conn.cursor() as cursor:
@@ -148,10 +149,12 @@ class Database:
         finally:
             if conn:
                 self.release_connection(conn)
-    
+            self._warn_if_slow(start, query)
+
     def execute_many(self, query: str, params_list: list):
         """Execute a query with multiple parameter sets"""
         conn = None
+        start = time.monotonic()
         try:
             conn = self.get_connection()
             with conn.cursor() as cursor:
@@ -167,7 +170,13 @@ class Database:
         finally:
             if conn:
                 self.release_connection(conn)
-    
+            self._warn_if_slow(start, query)
+
+    def _warn_if_slow(self, start: float, query: str) -> None:
+        elapsed = time.monotonic() - start
+        if elapsed > SLOW_QUERY_THRESHOLD_SECONDS:
+            logger.warning(f"Slow DB call ({elapsed:.2f}s): {' '.join(query.split())[:200]}")
+
     # User preference methods
     def get_user_reply_notifications(self, user_id: int, guild_id: Optional[int]) -> bool:
         """Get user's reply notification preference. Defaults to True if not set.
@@ -1292,7 +1301,19 @@ class Database:
         """Mark a reminder as sent"""
         query = "UPDATE app.reminders SET is_sent = TRUE WHERE id = %s"
         self.execute_query(query, (reminder_id,), fetch=False)
-    
+
+    def get_pending_reminders_for_user(self, user_id: int) -> list[dict]:
+        """Get a user's own not-yet-sent reminders, soonest first -- for
+        /utility remind_cancel's autocomplete and ownership check."""
+        query = """
+        SELECT id, message, remind_at
+        FROM app.reminders
+        WHERE user_id = %s AND is_sent = FALSE
+        ORDER BY remind_at ASC
+        """
+        results = self.execute_query(query, (user_id,))
+        return [{'id': row[0], 'message': row[1], 'remind_at': row[2]} for row in results or []]
+
     def delete_reminder(self, reminder_id: int):
         """Delete a reminder"""
         query = "DELETE FROM app.reminders WHERE id = %s"

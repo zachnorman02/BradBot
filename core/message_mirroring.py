@@ -119,30 +119,23 @@ async def handle_message_edit(before: Optional[discord.Message], after: discord.
     if not after.guild:
         return
 
-    print(f"[DEBUG] on_message_edit fired: before_id={getattr(before, 'id', None)}, after_id={getattr(after, 'id', None)}, author={getattr(after, 'author', None)}, channel={getattr(after, 'channel', None)}")
-    
     # Check if this message has been mirrored
     mirrored = db.get_mirrored_messages(after.id)
-    print(f"[DEBUG] Mirrored entries for {after.id}: {mirrored}")
-    
     if not mirrored:
-        print(f"[DEBUG] No mirrored messages found for {after.id}")
         return  # Message not mirrored
-    
+
     # Update all mirror copies
     for mirror_info in mirrored:
         target_channel = after.guild.get_channel(mirror_info['mirror_channel_id'])
-        print(f"[DEBUG] Attempting to update mirror: mirror_message_id={mirror_info['mirror_message_id']}, mirror_channel_id={mirror_info['mirror_channel_id']}, target_channel={target_channel}")
-        
+
         if not target_channel:
             print(f"[MIRROR] Target channel {mirror_info['mirror_channel_id']} not found for edit")
             continue
-        
+
         try:
             # Fetch the mirror message
             mirror_msg = await target_channel.fetch_message(mirror_info['mirror_message_id'])
-            print(f"[DEBUG] Fetched mirror message: {mirror_msg.id}")
-            
+
             # Build updated embed
             content = after.content or ""
             

@@ -43,12 +43,15 @@ from core import (
     handle_message_edit,
     handle_message_mirror,
     handle_reply_notification,
+    is_link_processing_exempt,
+    member_activity_flush_check,
     on_guild_update_handler,
     on_member_remove_handler,
     on_member_update_handler,
     poll_auto_close_check,
     poll_results_refresh,
     process_message_links,
+    record_member_activity,
     reminder_check,
     scheduled_role_check,
     send_processed_message,
@@ -291,6 +294,7 @@ async def on_ready():
         bot.loop.create_task(timer_check(bot))
         bot.loop.create_task(birthday_check(bot))
         bot.loop.create_task(scheduled_role_check(bot))
+        bot.loop.create_task(member_activity_flush_check(bot))
         logger.info("All background tasks started")
     else:
         logger.info("Background tasks already running; skipping re-start on reconnect")
@@ -384,23 +388,21 @@ async def on_message(message):
         return
     await bot.process_commands(message)
 
-    # Track last activity
-    try:
-        if message.guild:
-            if not db.connection_pool:
-                db.init_pool()
-            db.log_member_activity(message.guild.id, message.author.id, message.created_at)
-    except Exception as e:
-        logger.error(f"Failed to log activity: {e}")
+    # Track last activity -- buffered in memory, flushed to the DB
+    # periodically (see member_activity_flush_check) rather than written
+    # here directly; this runs on every message, so it can't risk a
+    # blocking DB call stalling the gateway heartbeat.
+    if message.guild:
+        record_member_activity(message.guild.id, message.author.id, message.created_at)
     
     # Handle replies to bot's messages - ping the original poster if they have notifications enabled
     await handle_reply_notification(message, bot)
     
-    # Process message links for replacement and embeds
-    processed_result = await process_message_links(message)
-    
-    # Send processed message if content was changed
-    await send_processed_message(message, processed_result, bot)
+    # Process message links for replacement and embeds, unless this message
+    # opens with the forum-mod bypass marker (see is_link_processing_exempt)
+    if not await is_link_processing_exempt(message, bot):
+        processed_result = await process_message_links(message)
+        await send_processed_message(message, processed_result, bot)
     
     # Counting channel logic (sequential counting with penalties)
     await handle_counting_message(message)

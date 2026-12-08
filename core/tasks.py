@@ -1742,6 +1742,60 @@ async def scheduled_role_check(bot):
 
 
 # ============================================================================
+# MEMBER ACTIVITY TRACKING
+# ============================================================================
+
+# on_message calls record_member_activity for literally every message sent
+# in the server -- it has to stay a plain in-memory dict write with zero
+# I/O. The previous design wrote to the DB on every message instead (a
+# synchronous psycopg2 call on the bot's event loop thread), which is
+# exactly the kind of call that can block Discord gateway heartbeats long
+# enough to cause a disconnect/resume. This only exists for a future
+# inactive-member-removal feature that needs day/week granularity, not
+# per-message precision, so a periodic batched flush (below) is more than
+# enough -- losing up to one flush interval of activity on a restart is a
+# non-issue at that granularity.
+_pending_member_activity: dict[tuple[int, int], dt.datetime] = {}
+
+MEMBER_ACTIVITY_FLUSH_INTERVAL_SECONDS = 1200  # 20 minutes
+
+
+def record_member_activity(guild_id: int, user_id: int, timestamp: dt.datetime) -> None:
+    """Buffer a member's latest message timestamp; no DB access here."""
+    _pending_member_activity[(guild_id, user_id)] = timestamp
+
+
+def _flush_member_activity_batch(batch: list[tuple[tuple[int, int], dt.datetime]]) -> None:
+    """Runs off the event loop (via asyncio.to_thread) -- safe to block here."""
+    for (guild_id, user_id), timestamp in batch:
+        try:
+            db.log_member_activity(guild_id, user_id, timestamp)
+        except Exception as e:
+            print(f"Error flushing member activity for guild {guild_id} user {user_id}: {e}")
+
+
+async def member_activity_flush_check(bot):
+    """Periodically persist the buffered activity timestamps to the DB."""
+    await bot.wait_until_ready()
+
+    while not bot.is_closed():
+        try:
+            await asyncio.sleep(MEMBER_ACTIVITY_FLUSH_INTERVAL_SECONDS)
+
+            if not _pending_member_activity:
+                continue
+
+            batch = list(_pending_member_activity.items())
+            _pending_member_activity.clear()
+
+            if not db.connection_pool:
+                db.init_pool()
+            await asyncio.to_thread(_flush_member_activity_batch, batch)
+        except Exception as e:
+            print(f"Error in member activity flush check: {e}")
+
+
+# ============================================================================
 # LEGACY ALIAS (for backwards compatibility)
 # ============================================================================
 

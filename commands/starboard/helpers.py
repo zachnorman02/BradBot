@@ -39,3 +39,22 @@ async def unblock_from_starboard(client, board: dict, message: discord.Message) 
     if entry:
         db.update_starboard_post(message.id, board["id"], blocked=False, forced=False)
     await starboard_core.process_board(client, board, message, board["emoji"])
+
+
+async def remove_from_starboard(guild: discord.Guild, board: dict, message: discord.Message) -> None:
+    """Fully remove a starboard entry: delete its posted message in the
+    starboard channel and delete the tracking row outright -- unlike block
+    (which keeps the row and permanently suppresses it), this just resets
+    tracking, so new reactions on the original message start fresh."""
+    entry = db.get_starboard_post(message.id, board["id"])
+    if not entry:
+        return
+    if entry.get("star_message_id"):
+        channel = guild.get_channel(board["channel_id"])
+        if channel:
+            try:
+                star_msg = await channel.fetch_message(entry["star_message_id"])
+                await star_msg.delete()
+            except discord.DiscordException:
+                pass
+    db.delete_starboard_post(message.id, board["id"])

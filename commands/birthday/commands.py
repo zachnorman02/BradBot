@@ -81,6 +81,21 @@ class BirthdayGroup(app_commands.Group):
         db.clear_birthday(interaction.guild.id, interaction.user.id)
         await send_success(interaction, "Birthday cleared.")
 
+    @app_commands.command(name="view", description="View a birthday for this server (yours by default)")
+    @app_commands.describe(user="Whose birthday to view (defaults to you)")
+    async def view_birthday(self, interaction: discord.Interaction, user: Optional[discord.Member] = None):
+        if not await require_guild(interaction):
+            return
+        target = user or interaction.user
+        entry = db.get_birthday(interaction.guild.id, target.id)
+        if not entry:
+            whose = "You haven't" if target.id == interaction.user.id else f"{target.mention} hasn't"
+            await send_info(interaction, f"{whose} set a birthday for this server yet.", ephemeral=True)
+            return
+        date_text = format_birthday(entry.get('year'), entry.get('month'), entry.get('day'))
+        whose = "Your birthday" if target.id == interaction.user.id else f"{target.mention}'s birthday"
+        await interaction.response.send_message(f"🎂 {whose} for this server: {date_text}", ephemeral=True)
+
     @app_commands.command(name="set_for", description="Set a birthday for another user")
     @app_commands.describe(user="User whose birthday you want to set", year="Optional year (e.g., 1995)", month="Month number (1-12)", day="Day of month (1-31)")
     @app_commands.default_permissions(manage_guild=True)

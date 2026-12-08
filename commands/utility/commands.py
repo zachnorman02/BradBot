@@ -13,6 +13,23 @@ from utils.logger import logger
 from commands.utility.helpers import parse_duration, parse_datetime
 
 
+async def reminder_autocomplete(interaction: discord.Interaction, current: str):
+    """Suggests the invoking user's own pending reminders by message/time,
+    instead of making them track a reminder id themselves."""
+    try:
+        reminders = db.get_pending_reminders_for_user(interaction.user.id)
+    except Exception:
+        reminders = []
+    current_lower = (current or "").lower()
+    choices = []
+    for r in reminders:
+        label = f"#{r['id']} — {r['message']} ({r['remind_at'].strftime('%Y-%m-%d %H:%M UTC')})"[:100]
+        if current_lower and current_lower not in label.lower():
+            continue
+        choices.append(app_commands.Choice(name=label, value=str(r['id'])))
+    return choices[:25]
+
+
 class UtilityGroup(app_commands.Group):
     """Utility commands for reminders and timers."""
 
@@ -80,6 +97,26 @@ class UtilityGroup(app_commands.Group):
                 await interaction.response.send_message("❌ An error occurred while setting the reminder.", ephemeral=True)
             except Exception:
                 pass
+
+    @app_commands.command(name="remind_cancel", description="Cancel one of your pending reminders")
+    @app_commands.describe(id="Which reminder to cancel")
+    @app_commands.autocomplete(id=reminder_autocomplete)
+    async def remind_cancel(self, interaction: discord.Interaction, id: str):
+        try:
+            reminder_id = int(id)
+        except ValueError:
+            await interaction.response.send_message("❌ Invalid reminder id.", ephemeral=True)
+            return
+
+        # Re-check ownership server-side -- autocomplete only suggests the
+        # user's own reminders, it doesn't restrict what they can submit.
+        own_reminders = {r['id'] for r in db.get_pending_reminders_for_user(interaction.user.id)}
+        if reminder_id not in own_reminders:
+            await interaction.response.send_message("❌ That's not one of your pending reminders.", ephemeral=True)
+            return
+
+        db.delete_reminder(reminder_id)
+        await interaction.response.send_message("✅ Reminder cancelled.", ephemeral=True)
 
     @app_commands.command(name="refresh_cookies", description="Refresh YouTube cookies for video downloads")
     async def refresh_cookies(self, interaction: discord.Interaction):
