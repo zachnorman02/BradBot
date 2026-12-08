@@ -5,17 +5,18 @@ from typing import Literal
 import discord
 
 from database import db
-from commands.starboard.helpers import force_to_starboard, block_from_starboard, unblock_from_starboard
+from commands.starboard.helpers import force_to_starboard, block_from_starboard, unblock_from_starboard, remove_from_starboard
 
 ACTION_LABELS = {
     "force": ("Forced to starboard", "❌ You need Manage Messages to use this."),
     "block": ("Blocked from starboard", "❌ You need Manage Messages to use this."),
     "unblock": ("Overrides cleared", "❌ You need Manage Messages to use this."),
+    "remove": ("Removed from starboard", "❌ You need Manage Messages to use this."),
 }
 
 
 class BoardPickerView(discord.ui.View):
-    def __init__(self, message: discord.Message, boards: list[dict], action: Literal["force", "block", "unblock"]):
+    def __init__(self, message: discord.Message, boards: list[dict], action: Literal["force", "block", "unblock", "remove"]):
         super().__init__(timeout=60)
         self.message = message
         self.boards = {str(b["id"]): b for b in boards}
@@ -38,6 +39,8 @@ class BoardPickerView(discord.ui.View):
             await force_to_starboard(interaction.client, board, self.message)
         elif self.action == "block":
             await block_from_starboard(interaction.guild, board, self.message)
+        elif self.action == "remove":
+            await remove_from_starboard(interaction.guild, board, self.message)
         else:
             await unblock_from_starboard(interaction.client, board, self.message)
 

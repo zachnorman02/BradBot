@@ -1,6 +1,8 @@
-"""Rules-agreement tracking commands. `setup`'s free-text multiline
-message_urls param moves into a Modal (it was already effectively
-modal-shaped)."""
+"""Rules-agreement tracking commands. The old setup/remove_on_verify/
+remove_on_leave/set_verified_role commands are merged into one `settings`
+command backed by VerifySettingsModal (see commands/verification/modals.py)
+-- same things /verify status already displays together, one modal instead
+of four near-identical commands."""
 import discord
 from discord import app_commands
 
@@ -8,8 +10,9 @@ from database import db
 from utils.logger import logger
 from utils.interaction_helpers import require_guild, send_error, send_success, send_info
 from commands.common import owner_or_permissions
-from commands.verification.helpers import run_rules_reaction_cleanup
-from commands.verification.modals import SetupRulesMessagesModal
+from commands.verification.helpers import run_rules_reaction_cleanup, build_rules_check_embed
+from commands.verification.modals import VerifySettingsModal, StickyRolesModal
+from commands.verification.views import RulesCheckView
 
 
 class RulesAgreementGroup(app_commands.Group):
@@ -18,39 +21,35 @@ class RulesAgreementGroup(app_commands.Group):
     def __init__(self):
         super().__init__(name="verify", description="Manage rules agreement tracking")
 
-    @app_commands.command(name="remove_on_verify", description="Toggle auto-removal of tracked rules reactions when a member gets verified (Admin only)")
-    @app_commands.describe(enabled="Enable or disable automatic cleanup")
+    @app_commands.command(name="settings", description="Configure the verified role, cleanup behavior, and which messages to track (Admin only)")
     @owner_or_permissions(administrator=True)
-    async def toggle_remove_on_verify(self, interaction: discord.Interaction, enabled: bool):
+    async def settings(self, interaction: discord.Interaction):
+        """Replaces the old setup/remove_on_verify/remove_on_leave/
+        set_verified_role commands -- the same things /verify status
+        already displays together, now configured in one modal (prefilled
+        with the current values) instead of four near-identical commands."""
         if not await require_guild(interaction):
             return
-        db.set_guild_setting(interaction.guild.id, 'rules_reaction_cleanup_on_verify_enabled', 'true' if enabled else 'false')
-        await send_success(interaction, f"Rules reaction cleanup on verify is now **{'enabled' if enabled else 'disabled'}**.")
 
-    @app_commands.command(name="remove_on_leave", description="Toggle auto-removal of tracked rules reactions when a member leaves (Admin only)")
-    @app_commands.describe(enabled="Enable or disable automatic cleanup")
-    @owner_or_permissions(administrator=True)
-    async def toggle_remove_on_leave(self, interaction: discord.Interaction, enabled: bool):
-        if not await require_guild(interaction):
-            return
-        db.set_guild_setting(interaction.guild.id, 'rules_reaction_cleanup_on_leave_enabled', 'true' if enabled else 'false')
-        await send_success(interaction, f"Rules reaction cleanup on leave is now **{'enabled' if enabled else 'disabled'}**.")
+        current_verified_role_name = db.get_guild_setting(interaction.guild.id, 'verified_role_name', 'verified')
+        current_remove_on_verify = db.get_guild_setting(interaction.guild.id, 'rules_reaction_cleanup_on_verify_enabled', 'false').lower() == 'true'
+        current_remove_on_leave = db.get_guild_setting(interaction.guild.id, 'rules_reaction_cleanup_on_leave_enabled', 'false').lower() == 'true'
+        current_message_urls = [m['jump_url'] for m in db.get_rules_agreement_messages(interaction.guild.id) if m.get('jump_url')]
 
-    @app_commands.command(name="setup", description="Set up rules messages to track (Admin only)")
-    @owner_or_permissions(administrator=True)
-    async def setup(self, interaction: discord.Interaction):
-        if not await require_guild(interaction):
-            return
-        await interaction.response.send_modal(SetupRulesMessagesModal())
+        await interaction.response.send_modal(VerifySettingsModal(
+            interaction.guild, current_verified_role_name, current_remove_on_verify, current_remove_on_leave, current_message_urls,
+        ))
 
-    @app_commands.command(name="set_verified_role", description="Set which role is treated as verified for rules cleanup (Admin only)")
-    @app_commands.describe(role="The role that should be treated as verified")
+    @app_commands.command(name="sticky_roles", description="Configure roles reassigned on verification if the member held them when they last left (Admin only)")
     @owner_or_permissions(administrator=True)
-    async def set_verified_role(self, interaction: discord.Interaction, role: discord.Role):
+    async def sticky_roles(self, interaction: discord.Interaction):
+        """Replaces the old sticky_roles add/remove/list commands -- same
+        prefilled-modal pattern as settings, one command instead of three."""
         if not await require_guild(interaction):
             return
-        db.set_guild_setting(interaction.guild.id, 'verified_role_name', role.name)
-        await send_success(interaction, f"Verified role set to {role.mention}.")
+
+        current_role_ids = db.get_verify_sticky_roles(interaction.guild.id)
+        await interaction.response.send_modal(StickyRolesModal(interaction.guild, current_role_ids))
 
     @app_commands.command(name="check", description="Check which rules messages a user has reacted to")
     @app_commands.describe(user="The user to check")
@@ -60,54 +59,29 @@ class RulesAgreementGroup(app_commands.Group):
 
         rules_messages = db.get_rules_agreement_messages(interaction.guild.id)
         if not rules_messages:
-            await send_error(interaction, "Rules agreement tracking is not set up. Use `/verify setup` first.")
+            await send_error(interaction, "Rules agreement tracking is not set up. Use `/verify settings` first.")
             return
 
         await interaction.response.defer()
 
-        results = []
-        for msg_data in rules_messages:
-            try:
-                channel = interaction.guild.get_channel(msg_data['channel_id'])
-                if not channel:
-                    results.append({'reacted': False, 'error': 'Channel not found', 'jump_url': msg_data.get('jump_url', '#')})
-                    continue
+        embed = await build_rules_check_embed(interaction.guild, user)
+        await interaction.followup.send(embed=embed, view=RulesCheckView(user))
 
-                message = await channel.fetch_message(msg_data['message_id'])
-                user_reacted = False
-                user_reactions = []
-                for reaction in message.reactions:
-                    users = [u async for u in reaction.users()]
-                    if user in users:
-                        user_reacted = True
-                        user_reactions.append(str(reaction.emoji))
+    @app_commands.command(name="departed_roles", description="Show the roles a user held when they last left this server (Admin only)")
+    @app_commands.describe(user="The user to check")
+    @owner_or_permissions(administrator=True)
+    async def departed_roles(self, interaction: discord.Interaction, user: discord.User):
+        if not await require_guild(interaction):
+            return
 
-                results.append({'reacted': user_reacted, 'reactions': user_reactions, 'jump_url': message.jump_url})
-            except discord.NotFound:
-                results.append({'reacted': False, 'error': 'Message not found', 'jump_url': msg_data.get('jump_url', '#')})
-            except discord.Forbidden:
-                results.append({'reacted': False, 'error': 'No permission', 'jump_url': msg_data.get('jump_url', '#')})
+        roles = db.get_member_departure_roles(interaction.guild.id, user.id)
+        if not roles:
+            await send_info(interaction, f"No departure role snapshot for {user.mention} (they may have never left, or left before this tracking existed).", ephemeral=True)
+            return
 
-        agreed_count = sum(1 for r in results if r['reacted'])
-        total_count = len(results)
-        all_agreed = agreed_count == total_count
-
-        embed = discord.Embed(
-            title="📋 Rules Agreement Check",
-            description=f"**User:** {user.mention}\n**Status:** {agreed_count}/{total_count} messages reacted",
-            color=discord.Color.green() if all_agreed else discord.Color.orange(),
-        )
-        for i, result in enumerate(results, 1):
-            if result['reacted']:
-                status = f"✅ Agreed ({' '.join(result['reactions'])})"
-            elif 'error' in result:
-                status = f"⚠️ {result['error']}"
-            else:
-                status = "❌ Not agreed"
-            embed.add_field(name=f"Message {i}", value=f"{status}\n[Jump to message]({result['jump_url']})", inline=False)
-
-        embed.set_footer(text="✅ User has agreed to all rules!" if all_agreed else "⚠️ User has not agreed to all rules")
-        await interaction.followup.send(embed=embed)
+        left_at = roles[0]['left_at']
+        lines = [f"- {interaction.guild.get_role(r['role_id']).mention if interaction.guild.get_role(r['role_id']) else (r['role_name'] or r['role_id'])}" for r in roles]
+        await send_info(interaction, f"**{user.mention}** held these roles when they last left (at {left_at}):\n" + "\n".join(lines), ephemeral=True)
 
     @app_commands.command(name="status", description="Show current rules agreement configuration")
     async def status(self, interaction: discord.Interaction):
@@ -116,7 +90,7 @@ class RulesAgreementGroup(app_commands.Group):
 
         rules_messages = db.get_rules_agreement_messages(interaction.guild.id)
         if not rules_messages:
-            await send_info(interaction, "Rules agreement tracking is not set up.\nAdministrators can use `/verify setup` to configure it.")
+            await send_info(interaction, "Rules agreement tracking is not set up.\nAdministrators can use `/verify settings` to configure it.")
             return
 
         embed = discord.Embed(

@@ -7,7 +7,7 @@ from discord import app_commands
 
 from database import db
 from utils.interaction_helpers import require_guild, send_error, has_permission_or_owner
-from commands.starboard.helpers import force_to_starboard, block_from_starboard, unblock_from_starboard
+from commands.starboard.helpers import force_to_starboard, block_from_starboard, unblock_from_starboard, remove_from_starboard
 from commands.starboard.views import BoardPickerView
 
 
@@ -35,6 +35,8 @@ async def _dispatch(interaction: discord.Interaction, message: discord.Message, 
         await force_to_starboard(interaction.client, board, message)
     elif action == "block":
         await block_from_starboard(interaction.guild, board, message)
+    elif action == "remove":
+        await remove_from_starboard(interaction.guild, board, message)
     else:
         await unblock_from_starboard(interaction.client, board, message)
     await interaction.followup.send(f"✅ {success_text}.", ephemeral=True)
@@ -56,3 +58,9 @@ async def block_from_starboard_ctx(interaction: discord.Interaction, message: di
 @app_commands.default_permissions(manage_messages=True)
 async def unblock_from_starboard_ctx(interaction: discord.Interaction, message: discord.Message):
     await _dispatch(interaction, message, "unblock", "Overrides cleared")
+
+
+@app_commands.context_menu(name="Remove from Starboard")
+@app_commands.default_permissions(manage_messages=True)
+async def remove_from_starboard_ctx(interaction: discord.Interaction, message: discord.Message):
+    await _dispatch(interaction, message, "remove", "Removed from starboard")

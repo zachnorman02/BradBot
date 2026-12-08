@@ -21,30 +21,27 @@ class BirthdayChannelGroup(app_commands.Group):
     def __init__(self):
         super().__init__(name="channel", description="Manage birthday announcement channel")
 
-    @app_commands.command(name="set", description="Set the channel for birthday announcements")
-    @app_commands.describe(channel="Channel where birthday pings will be sent")
+    @app_commands.command(name="set", description="Set or clear the channel for birthday announcements")
+    @app_commands.describe(channel="Channel where birthday pings will be sent", clear="Clear the birthday channel instead")
     @app_commands.default_permissions(manage_guild=True)
-    async def set_channel(self, interaction: discord.Interaction, channel: discord.TextChannel):
+    async def set_channel(self, interaction: discord.Interaction, channel: discord.TextChannel = None, clear: bool = False):
         if not await require_guild(interaction):
             return
         if not await has_permission_or_owner(interaction, manage_guild=True):
             await send_error(interaction, "You need Manage Server to do that.")
+            return
+
+        if clear:
+            db.set_guild_setting(interaction.guild.id, 'birthday_channel_id', '')
+            await send_success(interaction, "Birthday channel cleared.")
+            return
+
+        if not channel:
+            await send_error(interaction, "Please specify a channel, or pass clear=True to clear it.")
             return
 
         db.set_guild_setting(interaction.guild.id, 'birthday_channel_id', str(channel.id))
         await send_success(interaction, f"Birthday channel set to {channel.mention}.")
-
-    @app_commands.command(name="clear", description="Clear the birthday announcement channel")
-    @app_commands.default_permissions(manage_guild=True)
-    async def clear_channel(self, interaction: discord.Interaction):
-        if not await require_guild(interaction):
-            return
-        if not await has_permission_or_owner(interaction, manage_guild=True):
-            await send_error(interaction, "You need Manage Server to do that.")
-            return
-
-        db.set_guild_setting(interaction.guild.id, 'birthday_channel_id', '')
-        await send_success(interaction, "Birthday channel cleared.")
 
 
 class BirthdayGroup(app_commands.Group):
@@ -83,6 +80,21 @@ class BirthdayGroup(app_commands.Group):
             return
         db.clear_birthday(interaction.guild.id, interaction.user.id)
         await send_success(interaction, "Birthday cleared.")
+
+    @app_commands.command(name="view", description="View a birthday for this server (yours by default)")
+    @app_commands.describe(user="Whose birthday to view (defaults to you)")
+    async def view_birthday(self, interaction: discord.Interaction, user: Optional[discord.Member] = None):
+        if not await require_guild(interaction):
+            return
+        target = user or interaction.user
+        entry = db.get_birthday(interaction.guild.id, target.id)
+        if not entry:
+            whose = "You haven't" if target.id == interaction.user.id else f"{target.mention} hasn't"
+            await send_info(interaction, f"{whose} set a birthday for this server yet.", ephemeral=True)
+            return
+        date_text = format_birthday(entry.get('year'), entry.get('month'), entry.get('day'))
+        whose = "Your birthday" if target.id == interaction.user.id else f"{target.mention}'s birthday"
+        await interaction.response.send_message(f"🎂 {whose} for this server: {date_text}", ephemeral=True)
 
     @app_commands.command(name="set_for", description="Set a birthday for another user")
     @app_commands.describe(user="User whose birthday you want to set", year="Optional year (e.g., 1995)", month="Month number (1-12)", day="Day of month (1-31)")

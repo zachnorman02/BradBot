@@ -36,7 +36,7 @@ def _column_exists(table: str, column: str) -> bool:
     result = db.execute_query(
         """
         SELECT 1 FROM information_schema.columns
-        WHERE table_schema = 'main' AND table_name = %s AND column_name = %s
+        WHERE table_schema = 'app' AND table_name = %s AND column_name = %s
         """,
         (table, column),
     )
@@ -1392,7 +1392,7 @@ class Migration036(Migration):
 
         exists = db.execute_query("""
             SELECT 1 FROM information_schema.tables
-            WHERE table_schema = 'main' AND table_name = 'counting_penalties'
+            WHERE table_schema = 'app' AND table_name = 'counting_penalties'
         """)
         if not exists:
             print("   ℹ️ app.counting_penalties doesn't exist, nothing to migrate")
@@ -1434,6 +1434,145 @@ class Migration036(Migration):
         print("   📋 Dropping counting_penalties table...")
         db.execute_query("DROP TABLE IF EXISTS app.counting_penalties", fetch=False)
         print("   ✅ Dropped counting_penalties table")
+
+
+class Migration037(Migration):
+    """Add enabled column to role_rules.
+
+    /permissions automation configure now names a rule after its trigger +
+    add/remove roles, so changing those roles produces a different name --
+    rather than overwrite the old row, configure disables it and inserts a
+    new one (reenabling instead of duplicating if that exact combo already
+    exists). The trigger-matching logic in core/tasks.py only acts on
+    enabled rows. Bare ADD COLUMN + backfill, same as Migration033 -- some
+    Aurora DSQL configs reject a DEFAULT in ALTER TABLE ADD COLUMN.
+    """
+
+    def __init__(self):
+        super().__init__("037", "Add enabled column to role_rules")
+
+    def up(self):
+        print("   📋 Adding enabled to role_rules...")
+        db.execute_query("""
+            ALTER TABLE app.role_rules
+            ADD COLUMN IF NOT EXISTS enabled BOOLEAN
+        """, fetch=False)
+        db.execute_query("""
+            UPDATE app.role_rules
+            SET enabled = TRUE
+            WHERE enabled IS NULL
+        """, fetch=False)
+        print("   ✅ Added and backfilled enabled column on role_rules")
+
+
+class Migration038(Migration):
+    """Drop message_audit_logs -- the message edit/delete logging feature
+    was removed entirely (core/message_logging.py, database.py's
+    log_message_edit/log_message_delete, and the on_message_edit/delete
+    wiring in main.py). Nothing reads from this table (no admin command
+    ever queried it -- /admin ops auditlog is Discord's own native guild
+    audit log, a separate thing), so there's no data worth preserving.
+    """
+
+    def __init__(self):
+        super().__init__("038", "Drop message_audit_logs (feature removed)")
+
+    def up(self):
+        print("   📋 Dropping message_audit_logs...")
+        db.execute_query("DROP TABLE IF EXISTS app.message_audit_logs", fetch=False)
+        print("   ✅ Dropped message_audit_logs")
+
+
+class Migration039(Migration):
+    """Add rules_agreement_log table.
+
+    /verify check only ever looked at the live reaction, but
+    rules_reaction_cleanup_on_verify removes that reaction the moment
+    someone is verified -- so checking (or refreshing) afterward showed
+    them as having never agreed. This table persists the fact that a user
+    reacted to a tracked rules message at the moment they do it, so
+    /verify check can still show them as agreed after the reaction itself
+    is gone.
+    """
+
+    def __init__(self):
+        super().__init__("039", "Add rules_agreement_log table for persisted per-user agreement")
+
+    def up(self):
+        print("   📋 Creating rules_agreement_log table...")
+        db.execute_query("""
+            CREATE TABLE IF NOT EXISTS app.rules_agreement_log (
+                guild_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                message_id BIGINT NOT NULL,
+                reacted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (guild_id, user_id, message_id)
+            )
+        """, fetch=False)
+        print("   ✅ Created rules_agreement_log table")
+
+
+class Migration040(Migration):
+    """Add left_at to rules_agreement_log.
+
+    /verify check now needs three states, not two: agreed, never agreed,
+    and "agreed, then left the server" (which shouldn't count as agreed
+    if they rejoin without re-reacting). Bare ADD COLUMN, no default --
+    some Aurora DSQL configs reject a DEFAULT in ALTER TABLE ADD COLUMN,
+    and NULL (still agreed) is the correct value for every existing row
+    anyway.
+    """
+
+    def __init__(self):
+        super().__init__("040", "Add left_at to rules_agreement_log")
+
+    def up(self):
+        print("   📋 Adding left_at to rules_agreement_log...")
+        db.execute_query("""
+            ALTER TABLE app.rules_agreement_log
+            ADD COLUMN IF NOT EXISTS left_at TIMESTAMP
+        """, fetch=False)
+        print("   ✅ Added left_at column to rules_agreement_log")
+
+
+class Migration041(Migration):
+    """Add member_departure_roles and verify_sticky_roles tables.
+
+    member_departure_roles snapshots the roles a member held at the exact
+    moment they left -- replaced wholesale on each departure, so it always
+    reflects the most recent leave rather than accumulating history.
+    verify_sticky_roles is the admin-configured allow-list of which roles
+    get checked against that snapshot and reassigned when a member is
+    (re-)verified, so nothing gets restored that wasn't explicitly opted
+    in (e.g. a role a mod deliberately stripped stays gone).
+    """
+
+    def __init__(self):
+        super().__init__("041", "Add member_departure_roles and verify_sticky_roles tables")
+
+    def up(self):
+        print("   📋 Creating member_departure_roles table...")
+        db.execute_query("""
+            CREATE TABLE IF NOT EXISTS app.member_departure_roles (
+                guild_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                role_id BIGINT NOT NULL,
+                role_name TEXT,
+                left_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (guild_id, user_id, role_id)
+            )
+        """, fetch=False)
+        print("   ✅ Created member_departure_roles table")
+
+        print("   📋 Creating verify_sticky_roles table...")
+        db.execute_query("""
+            CREATE TABLE IF NOT EXISTS app.verify_sticky_roles (
+                guild_id BIGINT NOT NULL,
+                role_id BIGINT NOT NULL,
+                PRIMARY KEY (guild_id, role_id)
+            )
+        """, fetch=False)
+        print("   ✅ Created verify_sticky_roles table")
 
 
 # List of all migrations in order
@@ -1479,6 +1618,11 @@ MIGRATIONS = [
     # the bot to run (nothing reads/writes counting_penalties anymore
     # either way); re-enable once that table's ownership is sorted out.
     # Migration036(),
+    Migration037(),  # Add enabled column to role_rules
+    Migration038(),  # Drop message_audit_logs (feature removed)
+    Migration039(),  # Add rules_agreement_log table
+    Migration040(),  # Add left_at to rules_agreement_log
+    Migration041(),  # Add member_departure_roles and verify_sticky_roles tables
 ]
 
 def get_applied_migrations():
@@ -1493,11 +1637,11 @@ def get_applied_migrations():
         return []
 
 def _ensure_table_ownership():
-    """Make sure the connecting role owns every table in schema main before
+    """Make sure the connecting role owns every table in schema app before
     attempting any migration.
 
     app.py's on_ready does `GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA
-    main TO admin` on every bot startup, but a GRANT only covers row-level
+    app TO admin` on every bot startup, but a GRANT only covers row-level
     operations (SELECT/INSERT/UPDATE/DELETE) -- it does not make the
     grantee the table's *owner*, which is specifically what ALTER TABLE /
     DROP TABLE require. Tables created under a different connection/role
@@ -1522,7 +1666,7 @@ def _ensure_table_ownership():
     print(f"   Connected as: {current_user!r}")
 
     tables = db.execute_query(
-        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
+        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'app'"
     ) or []
     failed = []
     for (table_name,) in tables:

@@ -253,10 +253,27 @@ class AdminToolsGroup(GuildOnlyGroup):
 
         await interaction.followup.send("\n".join(lines), ephemeral=True)
 
-    @app_commands.command(name="mirror_add", description="Start mirroring messages from one channel to another")
+    @app_commands.command(name="mirror", description="Start or stop mirroring messages from one channel to another")
     @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(source_channel="Channel to mirror messages from", target_channel="Channel to mirror messages to")
-    async def mirror_add(self, interaction: discord.Interaction, source_channel: discord.TextChannel, target_channel: discord.TextChannel):
+    @app_commands.describe(
+        source_channel="Mirror source channel", target_channel="Mirror target channel", action="Add or remove this mirror",
+    )
+    @app_commands.choices(action=[
+        app_commands.Choice(name="Add", value="add"),
+        app_commands.Choice(name="Remove", value="remove"),
+    ])
+    async def mirror(
+        self, interaction: discord.Interaction, source_channel: discord.TextChannel,
+        target_channel: discord.TextChannel, action: app_commands.Choice[str],
+    ):
+        if action.value == "remove":
+            await interaction.response.defer(ephemeral=True)
+            db.remove_message_mirror(interaction.guild.id, source_channel.id, target_channel.id)
+            await send_success(
+                interaction, f"Removed message mirror\n• Source: {source_channel.mention}\n• Target: {target_channel.mention}"
+            )
+            return
+
         if source_channel.id == target_channel.id:
             await send_error(interaction, "Source and target channels cannot be the same.")
             return
@@ -288,16 +305,6 @@ class AdminToolsGroup(GuildOnlyGroup):
             f"Added message mirror\n• Source: {source_channel.mention}\n• Target: {target_channel.mention}\n\n"
             f"Messages sent in {source_channel.mention} will now be copied to {target_channel.mention}.\n"
             f"When the original message is edited or deleted, all mirrors will update automatically.",
-        )
-
-    @app_commands.command(name="mirror_remove", description="Stop mirroring messages between two channels")
-    @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(source_channel="Mirror source channel", target_channel="Mirror target channel")
-    async def mirror_remove(self, interaction: discord.Interaction, source_channel: discord.TextChannel, target_channel: discord.TextChannel):
-        await interaction.response.defer(ephemeral=True)
-        db.remove_message_mirror(interaction.guild.id, source_channel.id, target_channel.id)
-        await send_success(
-            interaction, f"Removed message mirror\n• Source: {source_channel.mention}\n• Target: {target_channel.mention}"
         )
 
     @app_commands.command(name="mirror_list", description="Show all message mirror configurations")
@@ -526,37 +533,18 @@ class AdminToolsGroup(GuildOnlyGroup):
 
     @app_commands.command(name="delete_role", description="Delete a single role (admin only)")
     @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(role="Role mention/ID/name to delete", confirm="Type YES to confirm deletion")
-    async def delete_role(self, interaction: discord.Interaction, role: str, confirm: str):
-        """Delete exactly one role. Requires explicit YES confirmation."""
-        if confirm.strip().upper() != "YES":
-            await send_error(interaction, "You must confirm deletion by typing YES.")
-            return
-
-        part = role.strip()
-        role_obj = None
-        if part.startswith("<@&") and part.endswith(">"):
-            try:
-                role_obj = interaction.guild.get_role(int(part[3:-1]))
-            except Exception:
-                pass
-        elif part.isdigit():
-            role_obj = interaction.guild.get_role(int(part))
-        else:
-            role_obj = discord.utils.get(interaction.guild.roles, name=part)
-
-        if not role_obj:
-            await send_error(interaction, "No valid role found to delete.")
-            return
-
-        error = check_role_hierarchy(interaction.user, interaction.guild.me, role_obj)
+    @app_commands.describe(role="Role to delete")
+    async def delete_role(self, interaction: discord.Interaction, role: discord.Role):
+        """Delete exactly one role. Requires an explicit button confirm."""
+        error = check_role_hierarchy(interaction.user, interaction.guild.me, role)
         if error:
             await send_error(interaction, error)
             return
 
-        await interaction.response.defer(ephemeral=True)
-        try:
-            await role_obj.delete(reason=f"Deleted by {interaction.user}")
-            await send_success(interaction, f"Deleted role: {role_obj.name}")
-        except Exception as e:
-            await error_response(interaction, e, context="delete_role")
+        from commands.admin.views import DeleteRoleConfirmView
+
+        await interaction.response.send_message(
+            f"⚠️ Delete {role.mention}? This cannot be undone.",
+            view=DeleteRoleConfirmView(role, interaction.user.id),
+            ephemeral=True,
+        )

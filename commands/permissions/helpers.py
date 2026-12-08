@@ -68,9 +68,17 @@ def build_conditional_role_configs_embed(guild: discord.Guild) -> discord.Embed:
         ]
 
         try:
-            eligible_count = len(db.get_conditional_role_eligible_users(guild.id, config['role_id']))
+            eligible_rows = db.get_conditional_role_eligible_users(guild.id, config['role_id'])
         except Exception:
-            eligible_count = 0
+            eligible_rows = []
+        # "Queued/Eligible" lumps two different states together: someone
+        # genuinely ready for `grant` to hand them the role, and someone
+        # deferred (eligible, but held back by a deferral role) -- see
+        # grant()'s notes="Deferred: ..." in conditional_commands.py. Both
+        # are just rows in the same table, distinguished only by that notes
+        # text, so split the count instead of presenting one opaque number.
+        deferred_count = sum(1 for r in eligible_rows if (r.get('notes') or '').startswith('Deferred:'))
+        ready_count = len(eligible_rows) - deferred_count
 
         embed.add_field(
             name=f"🔒 {config.get('role_name', 'Unknown')}",
@@ -78,11 +86,28 @@ def build_conditional_role_configs_embed(guild: discord.Guild) -> discord.Embed:
                 f"**Role:** {role_mention}\n"
                 f"**Blocking Roles:** {', '.join(blocking_mentions) if blocking_mentions else 'None'}\n"
                 f"**Deferral Roles:** {', '.join(deferral_mentions) if deferral_mentions else 'None'}\n"
-                f"**Queued/Eligible:** {eligible_count}"
+                f"**Queued/Eligible:** {len(eligible_rows)} ({ready_count} ready, {deferred_count} deferred)"
             ),
             inline=False,
         )
     return embed
+
+
+def generate_role_rule_name(trigger_role: discord.Role, add_roles: list[discord.Role], remove_roles: list[discord.Role]) -> str:
+    """Derive a role_rule's name from its trigger + add/remove roles, so the
+    name is just a display label and never has to be typed. This is also
+    the row's real identity (see database.add_role_rule) -- any change to
+    the roles produces a different name, which intentionally creates a new
+    row and retires the old one rather than editing it in place.
+    Truncated to fit the rule_name column (VARCHAR(100)).
+    """
+    parts = [trigger_role.name]
+    if add_roles:
+        parts.append("+" + ",".join(r.name for r in add_roles))
+    if remove_roles:
+        parts.append("-" + ",".join(r.name for r in remove_roles))
+    name = " ".join(parts)
+    return name if len(name) <= 100 else name[:97] + "..."
 
 
 def should_defer_assignment(member: discord.Member, config: dict) -> bool:
@@ -114,6 +139,55 @@ async def record_role_deny_attempt(
         await post_role_deny_log(guild, user, role, source, actor_user_id, notes)
     except Exception as e:
         logger.error(f"[ROLE DENY] Failed to post deny attempt channel log: {e}")
+
+
+def member_sees_channel_via_roles(channel, member: discord.Member) -> bool:
+    """Approximate whether `member` would have VIEW_CHANNEL access to
+    `channel` from role-based permissions/overwrites alone -- i.e. ignoring
+    any overwrite set specifically for this one member, at both the
+    category and channel level.
+
+    Used by restriction_apply to decide whether a role-based restriction
+    is actually worth enforcing with a per-member deny overwrite at all:
+    if the member already can't see the channel for some other reason
+    (e.g. a "stealth" channel that only grants VIEW_CHANNEL to one role,
+    and this member doesn't have it), explicitly denying them too via a
+    second, role-based restriction (say, on a level role) is a wasted API
+    call and a wasted overwrite entry that was never doing anything --
+    they couldn't see it either way.
+
+    Best-effort, same caveat as compute_channel_visibility: this folds
+    role overwrites at the category then channel level the way Discord
+    does, but doesn't reproduce every edge case of Discord's resolution
+    (e.g. a member-level overwrite set by someone else for an unrelated
+    reason is deliberately ignored here -- including it would defeat the
+    point of asking "ignoring restriction-specific overwrites").
+    """
+    base = member.guild_permissions
+    if base.administrator:
+        return True
+
+    def fold_role_overwrites(perms: discord.Permissions, overwrites: dict) -> discord.Permissions:
+        everyone_ow = overwrites.get(member.guild.default_role)
+        if everyone_ow is not None:
+            allow, deny = everyone_ow.pair()
+            perms = (perms & ~deny) | allow
+        allow_total, deny_total = discord.Permissions.none(), discord.Permissions.none()
+        for role in member.roles:
+            if role.is_default():
+                continue
+            ow = overwrites.get(role)
+            if ow is not None:
+                allow, deny = ow.pair()
+                allow_total |= allow
+                deny_total |= deny
+        return (perms & ~deny_total) | allow_total
+
+    category = getattr(channel, "category", None)
+    if category is not None:
+        base = fold_role_overwrites(base, category.overwrites)
+    base = fold_role_overwrites(base, channel.overwrites)
+    return base.view_channel
 
 
 def compute_channel_visibility(guild: discord.Guild, *, member: discord.Member = None, role: discord.Role = None):

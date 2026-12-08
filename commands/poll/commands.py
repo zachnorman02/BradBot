@@ -20,6 +20,26 @@ from commands.poll.modals import PollCreateModal
 from commands.poll.helpers import update_poll_embed, can_view_poll_results
 
 
+async def poll_id_autocomplete(interaction: discord.Interaction, current: str):
+    """Shared across every command that takes a poll_id -- suggests this
+    guild's recent polls by question instead of making you look an ID up
+    in /poll list and type it back in."""
+    if not interaction.guild:
+        return []
+    if not db.connection_pool:
+        db.init_pool()
+    polls = db.get_recent_polls(interaction.guild.id, limit=25)
+    current_lower = current.lower()
+    choices = []
+    for p in polls:
+        status = "" if p.get("is_active") else " (closed)"
+        label = f"#{p['id']} • {p['question']}{status}"[:100]
+        if current_lower and current_lower not in label.lower() and current_lower not in str(p["id"]):
+            continue
+        choices.append(app_commands.Choice(name=label, value=p["id"]))
+    return choices[:25]
+
+
 class PollGroup(app_commands.Group):
     """Commands for creating and managing text-response polls."""
 
@@ -49,46 +69,67 @@ class PollGroup(app_commands.Group):
         else:
             raise error
 
-    @app_commands.command(name="results", description="View responses to a poll")
-    @app_commands.describe(poll_id="The ID of the poll (shown in the poll's footer)")
-    async def results(self, interaction: discord.Interaction, poll_id: int):
-        """View all responses to a poll."""
+    @app_commands.command(name="results", description="View responses to a poll, as text, a bar chart, or a word cloud")
+    @app_commands.describe(poll_id="The ID of the poll (shown in the poll's footer)", format="How to display the results (default: Text)")
+    @app_commands.autocomplete(poll_id=poll_id_autocomplete)
+    @app_commands.choices(format=[
+        app_commands.Choice(name="Text", value="text"),
+        app_commands.Choice(name="Stats (bar chart)", value="stats"),
+        app_commands.Choice(name="Word Cloud", value="wordcloud"),
+    ])
+    async def results(self, interaction: discord.Interaction, poll_id: int, format: app_commands.Choice[str] = None):
+        """View responses to a poll -- same underlying data, three renderings
+        (replaces the old separate results/stats/wordcloud commands)."""
+        fmt = format.value if format else "text"
+        await interaction.response.defer()
         try:
             if not db.connection_pool:
                 db.init_pool()
 
             poll_info = db.get_poll(poll_id)
             if not poll_info:
-                await interaction.response.send_message("❌ Poll not found.")
+                await interaction.followup.send("❌ Poll not found.")
                 return
 
             error = await can_view_poll_results(interaction, poll_info)
             if error:
-                await interaction.response.send_message(f"❌ {error}", ephemeral=True)
+                await interaction.followup.send(f"❌ {error}")
                 return
 
             responses = db.get_poll_responses(poll_id)
             if not responses:
-                await interaction.response.send_message(f"📊 **Poll Results**\n**Question:** {poll_info['question']}\n\n*No responses yet.*")
+                if fmt == "text":
+                    await interaction.followup.send(f"📊 **Poll Results**\n**Question:** {poll_info['question']}\n\n*No responses yet.*")
+                else:
+                    await interaction.followup.send(f"❌ No responses yet. {format.name} requires at least one response.")
                 return
 
-            embed = discord.Embed(
-                title="📊 Poll Results",
-                description=f"**Question:** {poll_info['question']}\n**Total Responses:** {len(responses)}",
-                color=discord.Color.green(), timestamp=dt.datetime.now(dt.timezone.utc),
-            )
-            for i, response in enumerate(responses[:25], 1):
-                embed.add_field(name=f"{i}. {response['username']}", value=response['response_text'][:1024], inline=False)
-            if len(responses) > 25:
-                embed.set_footer(text=f"Showing first 25 of {len(responses)} responses")
-
-            await interaction.response.send_message(embed=embed)
+            if fmt == "wordcloud":
+                await self._send_wordcloud_results(interaction, poll_id, poll_info, responses)
+            elif fmt == "stats":
+                await self._send_stats_results(interaction, poll_id, poll_info, responses)
+            else:
+                await self._send_text_results(interaction, poll_info, responses)
         except Exception as e:
-            logger.error(f"Error viewing poll results: {e}")
-            await interaction.response.send_message("❌ An error occurred while fetching poll results.", ephemeral=True)
+            logger.error(f"Error viewing poll results ({fmt}): {e}")
+            traceback.print_exc()
+            await interaction.followup.send(f"❌ An error occurred while fetching poll results: {str(e)[:200]}")
+
+    async def _send_text_results(self, interaction: discord.Interaction, poll_info: dict, responses: list):
+        embed = discord.Embed(
+            title="📊 Poll Results",
+            description=f"**Question:** {poll_info['question']}\n**Total Responses:** {len(responses)}",
+            color=discord.Color.green(), timestamp=dt.datetime.now(dt.timezone.utc),
+        )
+        for i, response in enumerate(responses[:25], 1):
+            embed.add_field(name=f"{i}. {response['username']}", value=response['response_text'][:1024], inline=False)
+        if len(responses) > 25:
+            embed.set_footer(text=f"Showing first 25 of {len(responses)} responses")
+        await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="toggle_show_responses", description="Toggle whether a poll shows responses in its message")
     @app_commands.describe(poll_id="The ID of the poll to update", show_responses="Enable or disable showing responses in the poll embed")
+    @app_commands.autocomplete(poll_id=poll_id_autocomplete)
     @owner_or_permissions(manage_messages=True)
     async def toggle_show_responses(self, interaction: discord.Interaction, poll_id: int, show_responses: bool):
         """Allow creators/admins to toggle response visibility on the poll embed."""
@@ -124,6 +165,7 @@ class PollGroup(app_commands.Group):
 
     @app_commands.command(name="close", description="Close a poll and prevent new responses")
     @app_commands.describe(poll_id="The ID of the poll to close")
+    @app_commands.autocomplete(poll_id=poll_id_autocomplete)
     @owner_or_permissions(manage_messages=True)
     async def close(self, interaction: discord.Interaction, poll_id: int):
         """Close a poll and prevent further responses."""
@@ -162,6 +204,7 @@ class PollGroup(app_commands.Group):
 
     @app_commands.command(name="reopen", description="Reopen a closed poll to allow new responses")
     @app_commands.describe(poll_id="The ID of the poll to reopen")
+    @app_commands.autocomplete(poll_id=poll_id_autocomplete)
     @owner_or_permissions(manage_messages=True)
     async def reopen(self, interaction: discord.Interaction, poll_id: int):
         """Reopen a closed poll to allow further responses."""
@@ -204,6 +247,7 @@ class PollGroup(app_commands.Group):
 
     @app_commands.command(name="refresh", description="Refresh a poll's button to fix interaction issues")
     @app_commands.describe(poll_id="The ID of the poll to refresh")
+    @app_commands.autocomplete(poll_id=poll_id_autocomplete)
     async def refresh(self, interaction: discord.Interaction, poll_id: int):
         """Refresh a poll's button view to fix issues with old polls."""
         try:
@@ -275,132 +319,80 @@ class PollGroup(app_commands.Group):
             logger.error(f"Error listing polls: {e}")
             await interaction.response.send_message("❌ An error occurred while listing polls.", ephemeral=True)
 
-    @app_commands.command(name="wordcloud", description="Generate a word cloud from poll responses")
-    @app_commands.describe(poll_id="The ID of the poll")
-    async def wordcloud(self, interaction: discord.Interaction, poll_id: int):
-        """Generate a word cloud visualization from all poll responses."""
-        await interaction.response.defer()
-        try:
-            if not db.connection_pool:
-                db.init_pool()
+    async def _send_wordcloud_results(self, interaction: discord.Interaction, poll_id: int, poll_info: dict, responses: list):
+        """Word cloud rendering for /poll results format=Word Cloud."""
+        all_text = " ".join(r['response_text'] for r in responses)
+        wordcloud = WordCloud(width=1200, height=600, background_color='white', colormap='viridis', relative_scaling=0.5, min_font_size=10).generate(all_text)
 
-            poll_info = db.get_poll(poll_id)
-            if not poll_info:
-                await interaction.followup.send("❌ Poll not found.")
-                return
+        plt.figure(figsize=(12, 6), facecolor='white')
+        plt.imshow(wordcloud, interpolation='bilinear')
+        plt.axis('off')
+        plt.title(f"Word Cloud: {poll_info['question'][:50]}", fontsize=16, pad=20)
+        plt.tight_layout(pad=0)
 
-            error = await can_view_poll_results(interaction, poll_info)
-            if error:
-                await interaction.followup.send(f"❌ {error}")
-                return
+        buffer = io.BytesIO()
+        plt.savefig(buffer, format='png', dpi=150, bbox_inches='tight')
+        buffer.seek(0)
+        plt.close()
 
-            responses = db.get_poll_responses(poll_id)
-            if not responses:
-                await interaction.followup.send("❌ No responses yet. Word cloud requires at least one response.")
-                return
+        file = discord.File(buffer, filename=f"wordcloud_poll_{poll_id}.png")
+        embed = discord.Embed(
+            title=f"📊 Word Cloud - Poll #{poll_id}",
+            description=f"**Question:** {poll_info['question']}\n**Total Responses:** {len(responses)}",
+            color=discord.Color.purple(), timestamp=dt.datetime.now(dt.timezone.utc),
+        )
+        embed.set_image(url=f"attachment://wordcloud_poll_{poll_id}.png")
+        embed.set_footer(text="Word cloud shows most frequently used words")
 
-            all_text = " ".join(r['response_text'] for r in responses)
-            wordcloud = WordCloud(width=1200, height=600, background_color='white', colormap='viridis', relative_scaling=0.5, min_font_size=10).generate(all_text)
+        await interaction.followup.send(embed=embed, file=file)
+        logger.info(f"📊 Generated word cloud for poll {poll_id} requested by {interaction.user}")
 
-            plt.figure(figsize=(12, 6), facecolor='white')
-            plt.imshow(wordcloud, interpolation='bilinear')
-            plt.axis('off')
-            plt.title(f"Word Cloud: {poll_info['question'][:50]}", fontsize=16, pad=20)
-            plt.tight_layout(pad=0)
+    async def _send_stats_results(self, interaction: discord.Interaction, poll_id: int, poll_info: dict, responses: list):
+        """Bar chart rendering for /poll results format=Stats."""
+        response_counts = Counter(r['response_text'].strip().lower() for r in responses)
+        top_responses = response_counts.most_common(10)
 
-            buffer = io.BytesIO()
-            plt.savefig(buffer, format='png', dpi=150, bbox_inches='tight')
-            buffer.seek(0)
-            plt.close()
+        fig, ax = plt.subplots(figsize=(12, 8), facecolor='white')
+        labels = []
+        counts = []
+        for response_text, count in top_responses:
+            display_text = response_text[:40] + ("..." if len(response_text) > 40 else "")
+            labels.append(display_text)
+            counts.append(count)
 
-            file = discord.File(buffer, filename=f"wordcloud_poll_{poll_id}.png")
-            embed = discord.Embed(
-                title=f"📊 Word Cloud - Poll #{poll_id}",
-                description=f"**Question:** {poll_info['question']}\n**Total Responses:** {len(responses)}",
-                color=discord.Color.purple(), timestamp=dt.datetime.now(dt.timezone.utc),
-            )
-            embed.set_image(url=f"attachment://wordcloud_poll_{poll_id}.png")
-            embed.set_footer(text="Word cloud shows most frequently used words")
+        bars = ax.barh(range(len(labels)), counts, color='#5865F2')
+        ax.set_yticks(range(len(labels)))
+        ax.set_yticklabels(labels)
+        ax.set_xlabel('Number of Responses', fontsize=12)
+        ax.set_title(f'Poll Response Distribution: {poll_info["question"][:50]}', fontsize=14, pad=20)
+        ax.invert_yaxis()
 
-            await interaction.followup.send(embed=embed, file=file)
-            logger.info(f"📊 Generated word cloud for poll {poll_id} requested by {interaction.user}")
-        except Exception as e:
-            logger.error(f"Error generating word cloud: {e}")
-            traceback.print_exc()
-            await interaction.followup.send(f"❌ An error occurred while generating the word cloud: {str(e)[:200]}")
+        for bar, count in zip(bars, counts):
+            width = bar.get_width()
+            ax.text(width + 0.1, bar.get_y() + bar.get_height() / 2, f'{count}', ha='left', va='center', fontsize=10, fontweight='bold')
 
-    @app_commands.command(name="stats", description="Generate statistics and visualizations from poll responses")
-    @app_commands.describe(poll_id="The ID of the poll")
-    async def stats(self, interaction: discord.Interaction, poll_id: int):
-        """Generate bar chart statistics showing response distribution and counts."""
-        await interaction.response.defer()
-        try:
-            if not db.connection_pool:
-                db.init_pool()
+        plt.tight_layout()
 
-            poll_info = db.get_poll(poll_id)
-            if not poll_info:
-                await interaction.followup.send("❌ Poll not found.")
-                return
+        buffer = io.BytesIO()
+        plt.savefig(buffer, format='png', dpi=150, bbox_inches='tight')
+        buffer.seek(0)
+        plt.close()
 
-            error = await can_view_poll_results(interaction, poll_info)
-            if error:
-                await interaction.followup.send(f"❌ {error}")
-                return
+        file = discord.File(buffer, filename=f"stats_poll_{poll_id}.png")
+        total_responses = len(responses)
+        unique_responses = len(response_counts)
 
-            responses = db.get_poll_responses(poll_id)
-            if not responses:
-                await interaction.followup.send("❌ No responses yet. Statistics require at least one response.")
-                return
+        embed = discord.Embed(
+            title=f"📊 Poll Statistics - Poll #{poll_id}", description=f"**Question:** {poll_info['question']}",
+            color=discord.Color.blue(), timestamp=dt.datetime.now(dt.timezone.utc),
+        )
+        embed.add_field(
+            name="📈 Summary",
+            value=f"**Total Responses:** {total_responses}\n**Unique Responses:** {unique_responses}\n**Most Common:** {top_responses[0][0][:50]} ({top_responses[0][1]} times)",
+            inline=False,
+        )
+        embed.set_image(url=f"attachment://stats_poll_{poll_id}.png")
+        embed.set_footer(text=f"Showing top {len(top_responses)} responses")
 
-            response_counts = Counter(r['response_text'].strip().lower() for r in responses)
-            top_responses = response_counts.most_common(10)
-
-            fig, ax = plt.subplots(figsize=(12, 8), facecolor='white')
-            labels = []
-            counts = []
-            for response_text, count in top_responses:
-                display_text = response_text[:40] + ("..." if len(response_text) > 40 else "")
-                labels.append(display_text)
-                counts.append(count)
-
-            bars = ax.barh(range(len(labels)), counts, color='#5865F2')
-            ax.set_yticks(range(len(labels)))
-            ax.set_yticklabels(labels)
-            ax.set_xlabel('Number of Responses', fontsize=12)
-            ax.set_title(f'Poll Response Distribution: {poll_info["question"][:50]}', fontsize=14, pad=20)
-            ax.invert_yaxis()
-
-            for bar, count in zip(bars, counts):
-                width = bar.get_width()
-                ax.text(width + 0.1, bar.get_y() + bar.get_height() / 2, f'{count}', ha='left', va='center', fontsize=10, fontweight='bold')
-
-            plt.tight_layout()
-
-            buffer = io.BytesIO()
-            plt.savefig(buffer, format='png', dpi=150, bbox_inches='tight')
-            buffer.seek(0)
-            plt.close()
-
-            file = discord.File(buffer, filename=f"stats_poll_{poll_id}.png")
-            total_responses = len(responses)
-            unique_responses = len(response_counts)
-
-            embed = discord.Embed(
-                title=f"📊 Poll Statistics - Poll #{poll_id}", description=f"**Question:** {poll_info['question']}",
-                color=discord.Color.blue(), timestamp=dt.datetime.now(dt.timezone.utc),
-            )
-            embed.add_field(
-                name="📈 Summary",
-                value=f"**Total Responses:** {total_responses}\n**Unique Responses:** {unique_responses}\n**Most Common:** {top_responses[0][0][:50]} ({top_responses[0][1]} times)",
-                inline=False,
-            )
-            embed.set_image(url=f"attachment://stats_poll_{poll_id}.png")
-            embed.set_footer(text=f"Showing top {len(top_responses)} responses")
-
-            await interaction.followup.send(embed=embed, file=file)
-            logger.info(f"📊 Generated statistics for poll {poll_id} requested by {interaction.user}")
-        except Exception as e:
-            logger.error(f"Error generating poll statistics: {e}")
-            traceback.print_exc()
-            await interaction.followup.send(f"❌ An error occurred while generating statistics: {str(e)[:200]}")
+        await interaction.followup.send(embed=embed, file=file)
+        logger.info(f"📊 Generated statistics for poll {poll_id} requested by {interaction.user}")

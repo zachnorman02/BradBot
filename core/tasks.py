@@ -6,7 +6,12 @@ import datetime as dt
 import asyncio
 from database import db
 from collections import defaultdict
-from commands.booster.helpers import _apply_icon, _ensure_role_position, find_personal_roles as _find_personal_roles
+from commands.booster.helpers import (
+    _apply_icon, _ensure_role_position, _degraded_colors_for_guild, find_personal_roles as _find_personal_roles,
+)
+from commands.permissions.helpers import member_sees_channel_via_roles
+from commands.verification.helpers import mark_rules_agreement_left_on_leave
+from commands.verification.sticky_roles import snapshot_departure_roles, reassign_sticky_roles
 from utils.logger import logger
 
 
@@ -259,17 +264,22 @@ async def handle_channel_restrictions(before: discord.Member, after: discord.Mem
             channel = after.guild.get_channel(channel_id)
             if not channel:
                 continue
-            should_block = False
+            matches_rule = False
             for r in rules:
                 mode = r.get('mode', 'block')
                 rid = r['blocking_role_id']
                 has_role = rid in role_ids
                 if mode == 'block' and has_role:
-                    should_block = True
+                    matches_rule = True
                     break
                 if mode == 'require' and not has_role:
-                    should_block = True
+                    matches_rule = True
                     break
+
+            # Only worth enforcing with a per-member overwrite if they'd
+            # otherwise be able to see the channel at all -- see
+            # restriction_apply's identical check for why.
+            should_block = matches_rule and member_sees_channel_via_roles(channel, after)
 
             try:
                 ow = channel.overwrites_for(after)
@@ -459,7 +469,8 @@ async def _restore_or_create_booster_role(member: discord.Member) -> bool:
                     secondary_color = discord.Color(int(db_role_data['secondary_color_hex'].replace('#', ''), 16))
                 if db_role_data.get('tertiary_color_hex'):
                     tertiary_color = discord.Color(int(db_role_data['tertiary_color_hex'].replace('#', ''), 16))
-                
+                secondary_color, tertiary_color = _degraded_colors_for_guild(member.guild, secondary_color, tertiary_color)
+
                 # Create role with saved configuration
                 restored_role = await member.guild.create_role(
                     name=db_role_data['role_name'],
@@ -622,6 +633,61 @@ async def _check_booster_roles_for_guild(guild: discord.Guild):
             print(f"[Daily scan] Error removing booster role for {member.display_name}: {e}")
 
 
+async def _reconcile_degraded_booster_colors(guild: discord.Guild):
+    """Catch up booster roles that got stuck on just their solid primary
+    color because 'ENHANCED_ROLE_COLORS' wasn't available in guild.features
+    when they were created/restored (see commands.booster.helpers.
+    _degraded_colors_for_guild). The guild's feature list updates live as
+    Discord sends guild_update events, so once it's back (boost level
+    recovered, etc.) this reapplies the saved gradient/holographic colors
+    without anyone having to notice and run /role restore themselves.
+    """
+    if 'ENHANCED_ROLE_COLORS' not in guild.features:
+        return  # still not available -- nothing to reconcile yet
+
+    for row in db.get_all_booster_roles(guild.id):
+        if not (row.get('secondary_color_hex') or row.get('tertiary_color_hex')):
+            continue  # this one was never saved as a gradient/holographic role
+
+        role = guild.get_role(row['role_id']) if row.get('role_id') else None
+        if not role:
+            continue  # missing role entirely -- the regular restore paths handle that
+
+        try:
+            secondary_color = discord.Color(int(row['secondary_color_hex'].replace('#', ''), 16)) if row.get('secondary_color_hex') else None
+            tertiary_color = discord.Color(int(row['tertiary_color_hex'].replace('#', ''), 16)) if row.get('tertiary_color_hex') else None
+        except Exception as e:
+            print(f"[Daily scan] Invalid saved gradient color data for role {row['role_id']}: {e}")
+            continue
+
+        if role.secondary_color == secondary_color and role.tertiary_color == tertiary_color:
+            continue  # already matches -- not degraded (or already reconciled)
+
+        try:
+            await role.edit(
+                secondary_color=secondary_color, tertiary_color=tertiary_color,
+                reason="Reapplying saved gradient/holographic colors now that ENHANCED_ROLE_COLORS is available again",
+            )
+            print(f"🌈 [Daily scan] Reapplied saved gradient/holographic colors for role '{role.name}'")
+        except Exception as e:
+            print(f"[Daily scan] Could not reapply gradient colors for role {role.id}: {e}")
+        await asyncio.sleep(1)  # same gentle pacing as _check_booster_roles_for_guild
+
+
+async def on_guild_update_handler(before: discord.Guild, after: discord.Guild):
+    """Reacts to ENHANCED_ROLE_COLORS appearing in guild.features (a boost
+    level recovering, etc.) by reconciling degraded booster colors right
+    away, instead of waiting for the once-a-day maintenance sweep to get
+    to it. The sweep stays in place as a safety net for a missed gateway
+    event, same reasoning as _check_booster_roles_for_guild.
+    """
+    if 'ENHANCED_ROLE_COLORS' in after.features and 'ENHANCED_ROLE_COLORS' not in before.features:
+        booster_roles_enabled = db.get_guild_setting(after.id, 'booster_roles_enabled', 'true').lower() == 'true'
+        if booster_roles_enabled:
+            print(f"🌈 ENHANCED_ROLE_COLORS became available in {after.name}; reconciling degraded booster colors")
+            await _reconcile_degraded_booster_colors(after)
+
+
 async def _check_verified_roles_for_guild(guild: discord.Guild, verified_role, lvl0_role):
     """Assign lvl 0 to verified members who don't have a level role (configurable prefix)."""
     level_prefix = db.get_guild_setting(guild.id, "level_role_prefix", "lvl ")
@@ -737,6 +803,7 @@ async def daily_maintenance_check(bot):
                     # Run enabled checks
                     if booster_roles_enabled:
                         await _check_booster_roles_for_guild(guild)
+                        await _reconcile_degraded_booster_colors(guild)
                     
                     if verify_enabled:
                         await _check_verified_roles_for_guild(guild, verified_role, lvl0_role)
@@ -1234,7 +1301,10 @@ async def on_member_update_handler(before: discord.Member, after: discord.Member
 
     # Optionally remove rules-agreement reactions after verification
     await handle_rules_reaction_cleanup_on_verify(before, after)
-    
+
+    # Reassign configured sticky roles the member held when they last left
+    await reassign_sticky_roles(before, after)
+
     # Handle global mute role application/removal
     await handle_global_mute_role(before, after)
     
@@ -1267,8 +1337,12 @@ async def on_member_update_handler(before: discord.Member, after: discord.Member
 
 
 async def on_member_remove_handler(member: discord.Member):
-    """Handle member leave events for rules-agreement reaction cleanup."""
+    """Handle member leave events for rules-agreement reaction cleanup and
+    status tracking, and for snapshotting their roles for sticky-role
+    reassignment if they rejoin and get re-verified."""
     await handle_rules_reaction_cleanup_on_leave(member)
+    await mark_rules_agreement_left_on_leave(member)
+    await snapshot_departure_roles(member)
 
 
 # ============================================================================
@@ -1674,6 +1748,60 @@ async def scheduled_role_check(bot):
                 await apply_scheduled_role_job(guild, job)
         except Exception as e:
             print(f"Error in scheduled role check: {e}")
+
+
+# ============================================================================
+# MEMBER ACTIVITY TRACKING
+# ============================================================================
+
+# on_message calls record_member_activity for literally every message sent
+# in the server -- it has to stay a plain in-memory dict write with zero
+# I/O. The previous design wrote to the DB on every message instead (a
+# synchronous psycopg2 call on the bot's event loop thread), which is
+# exactly the kind of call that can block Discord gateway heartbeats long
+# enough to cause a disconnect/resume. This only exists for a future
+# inactive-member-removal feature that needs day/week granularity, not
+# per-message precision, so a periodic batched flush (below) is more than
+# enough -- losing up to one flush interval of activity on a restart is a
+# non-issue at that granularity.
+_pending_member_activity: dict[tuple[int, int], dt.datetime] = {}
+
+MEMBER_ACTIVITY_FLUSH_INTERVAL_SECONDS = 1200  # 20 minutes
+
+
+def record_member_activity(guild_id: int, user_id: int, timestamp: dt.datetime) -> None:
+    """Buffer a member's latest message timestamp; no DB access here."""
+    _pending_member_activity[(guild_id, user_id)] = timestamp
+
+
+def _flush_member_activity_batch(batch: list[tuple[tuple[int, int], dt.datetime]]) -> None:
+    """Runs off the event loop (via asyncio.to_thread) -- safe to block here."""
+    for (guild_id, user_id), timestamp in batch:
+        try:
+            db.log_member_activity(guild_id, user_id, timestamp)
+        except Exception as e:
+            print(f"Error flushing member activity for guild {guild_id} user {user_id}: {e}")
+
+
+async def member_activity_flush_check(bot):
+    """Periodically persist the buffered activity timestamps to the DB."""
+    await bot.wait_until_ready()
+
+    while not bot.is_closed():
+        try:
+            await asyncio.sleep(MEMBER_ACTIVITY_FLUSH_INTERVAL_SECONDS)
+
+            if not _pending_member_activity:
+                continue
+
+            batch = list(_pending_member_activity.items())
+            _pending_member_activity.clear()
+
+            if not db.connection_pool:
+                db.init_pool()
+            await asyncio.to_thread(_flush_member_activity_batch, batch)
+        except Exception as e:
+            print(f"Error in member activity flush check: {e}")
 
 
 # ============================================================================
