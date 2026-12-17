@@ -76,17 +76,6 @@ Rules-agreement tracking:
 
 - Opens a user-level settings UI. (No other top-level settings commands remain — booster/notification toggles live elsewhere or were retired.)
 
-## Starboard (`/starboard …`)
-
-- `set` (channel + emoji + threshold, incl. NSFW toggle), `list`, `delete`, `top` (most-starred messages for a board).
-
-**Apps (requires Manage Messages — hidden from the menu by default for anyone without it):**
-
-- **Force to Starboard** — post immediately, ignoring the threshold.
-- **Block from Starboard** / **Unblock from Starboard** — permanently exclude/re-allow a message.
-
-All three error immediately if the server has no starboard configured yet (`/starboard set` first).
-
 ## Utility (`/utility …`)
 
 - `remind` (natural-language reminder, DMs you), `timer` (visible countdown), `refresh_cookies` (YouTube cookies for media downloads).

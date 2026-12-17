@@ -19,7 +19,7 @@ Everything else below is gated by normal **Discord server permissions** (Adminis
 
 Most admin commands require the **Administrator** permission in this server. A few are scoped to a narrower permission instead (Manage Roles, Manage Messages, Kick Members — noted below where relevant). A command's required permission also always has one exception built in: the bot owner (see above) can run it regardless of their permissions in this server.
 
-You can further restrict any command (even ones with no built-in gate, like `/starboard` or `/alarm`, which are currently open to everyone) via **Server Settings → Integrations → [this bot]** in Discord itself — that's a Discord-native override, no code involved.
+You can further restrict any command (even ones with no built-in gate, like `/alarm`, which are currently open to everyone) via **Server Settings → Integrations → [this bot]** in Discord itself — that's a Discord-native override, no code involved.
 
 ---
 
@@ -76,9 +76,9 @@ Each server booster gets their own custom-colored (optionally icon'd) personal r
 - **`/admin ops command_ban`/`command_unban`/`command_disable`/`command_enable`** — per-user or per-server bans/toggles for specific commands (currently: echo, TTS).
 - **`/admin ops auditlog`** — queries Discord's own native server audit log (kicks/bans/etc.) with simple filter syntax. Separate from anything this bot stores itself.
 
-## Starboard, Alarms, and other member-facing features
+## Alarms and other member-facing features
 
-`/starboard set/list/delete/top`, `/alarm set/list/cancel`, `/convert *`, `/poll *`, `/emoji *` (saving/loading custom emoji), `/birthday *` are all usable by regular members with no admin gate by default — restrict any of them per-command in **Server Settings → Integrations** if you want to lock them down.
+`/alarm set/list/cancel`, `/convert *`, `/poll *`, `/emoji *` (saving/loading custom emoji), `/birthday *` are all usable by regular members with no admin gate by default — restrict any of them per-command in **Server Settings → Integrations** if you want to lock them down.
 
 ---
 

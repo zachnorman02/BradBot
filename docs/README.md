@@ -8,7 +8,7 @@ Welcome! This wiki mirrors the most important information about running and exte
 - [Deployment & Operations](Deployment) – systemd service, Secrets Manager, syncing commands.
 - [Command Reference](Commands) – every slash command group and Apps context menu with parameters + tips.
 - [User Guide](User-Guide) – editing/deleting link messages, customizing your booster role.
-- [Mod Guide](Mod-Guide) – channel permissions, rule agreement, roles, starboard.
+- [Mod Guide](Mod-Guide) – channel permissions, rule agreement, roles.
 
 ## ✨ Highlights
 

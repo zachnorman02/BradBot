@@ -53,14 +53,6 @@ Formatted to paste into Discord — each `##` section is sized to fit as its own
 
 ---
 
-## ⭐ Starboard & Reactions
+## Reactions
 
-**`/starboard set`** — configure a channel + emoji + reaction threshold as a starboard.
-
-Right-click any message → **Apps**:
-- **Force to Starboard** — post it immediately, ignoring the threshold
-- **Block from Starboard** — make sure it never gets starred
-- **Unblock from Starboard** — clear a previous force/block
-- **Check Reactions** — see who reacted (optionally filtered to one user or one emoji)
-
-`/starboard list` / `/starboard top` to review configured boards and the most-starred messages.
+Right-click any message → **Apps** → **Check Reactions** — see who reacted (optionally filtered to one user or one emoji).
