@@ -101,6 +101,10 @@ GRANT USAGE, CREATE ON SCHEMA app_backup TO "BradBotUser";
 
 If one is missing, the deploy fails early and prints exactly these statements. (DSQL allows 10 schemas per database; this uses 3.)
 
+### New databases and the baseline
+
+An empty schema is created from `scripts/baseline_schema.sql` (production's structure as of the migration named in its header) rather than by replaying every migration; existing schemas, production included, just apply pending migrations. After new migrations are live in production, the baseline can be moved forward with `schema_tools.py dump-ddl` (instructions are in the file's header).
+
 ### Schema tools
 
 `scripts/schema_tools.py` does the copying and comparing. Run it on the server from `/home/ubuntu/bradbot` with the venv active and `.env` loaded (`set -a; source .env; set +a`). Every command that writes needs `--yes`, and `--dry-run` previews.
@@ -108,6 +112,7 @@ If one is missing, the deploy fails early and prints exactly these statements. (
 ```bash
 python scripts/schema_tools.py diff app_staging app --data --show-rows 3   # read-only
 python scripts/schema_tools.py inspect app                                # read-only
+python scripts/schema_tools.py dump-ddl app                               # read-only: CREATE statements
 python scripts/schema_tools.py copy app app_staging --yes                 # refresh staging (never writes to app)
 python scripts/schema_tools.py carry-over --dry-run                       # what a carry-over would change
 python scripts/schema_tools.py restore --yes                              # make app match app_backup again

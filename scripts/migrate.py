@@ -635,7 +635,7 @@ class Migration013(Migration):
             """, fetch=False)
             print(f"   ✅ Created index on reminders(remind_at, is_sent)")
         except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
+            print(f"   ⚠️  Could not create index: {e}")
 
 class Migration014(Migration):
     def __init__(self):
@@ -667,7 +667,7 @@ class Migration014(Migration):
             """, fetch=False)
             print(f"   ✅ Created index on timers(is_complete, end_time)")
         except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
+            print(f"   ⚠️  Could not create index: {e}")
 
 # Migration: Clean up non-booster roles
 class Migration015(Migration):
@@ -729,7 +729,7 @@ class Migration016(Migration):
             """, fetch=False)
             print(f"   ✅ Created index on task_logs(status, started_at)")
         except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
+            print(f"   ⚠️  Could not create index: {e}")
 
 # Admin access (legacy)
 class Migration017(Migration):
@@ -771,7 +771,7 @@ class Migration018(Migration):
             """, fetch=False)
             print(f"   ✅ Created index on saved_emojis(name)")
         except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
+            print(f"   ⚠️  Could not create index: {e}")
 
 class Migration019(Migration):
     def __init__(self):
@@ -957,7 +957,7 @@ class Migration023(Migration):
             """, fetch=False)
             print(f"   ✅ Created index on role_rules(guild_id)")
         except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
+            print(f"   ⚠️  Could not create index: {e}")
 
 
 class Migration024(Migration):
@@ -989,7 +989,7 @@ class Migration024(Migration):
             """, fetch=False)
             print(f"   ✅ Created index on channel_restrictions(guild_id)")
         except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
+            print(f"   ⚠️  Could not create index: {e}")
 
 
 class Migration025(Migration):
@@ -1026,7 +1026,7 @@ class Migration025(Migration):
             """, fetch=False)
             print(f"   ✅ Created indexes on message_mirrors")
         except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
+            print(f"   ⚠️  Could not create index: {e}")
 
 
 class Migration026(Migration):
@@ -1077,7 +1077,7 @@ class Migration026(Migration):
             """, fetch=False)
             print(f"   ✅ Created indexes on mirrored_messages")
         except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
+            print(f"   ⚠️  Could not create index: {e}")
 
 
 class Migration027(Migration):
@@ -1128,7 +1128,7 @@ class Migration028(Migration):
             """, fetch=False)
             print("   ✅ Created index on role_denies(guild_id, user_id)")
         except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
+            print(f"   ⚠️  Could not create index: {e}")
 
 
 class Migration029(Migration):
@@ -1160,7 +1160,7 @@ class Migration029(Migration):
             """, fetch=False)
             print("   ✅ Created index on role_deny_attempt_logs(guild_id, attempted_at)")
         except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
+            print(f"   ⚠️  Could not create index: {e}")
 
 
 class Migration030(Migration):
@@ -1693,6 +1693,47 @@ class Migration043(Migration):
         print("   ✅ Schema reconciled")
 
 
+
+class Migration044(Migration):
+    """Finish the indexes that never made it to production.
+
+    - reminders/timers: migrations 013/014 created *partial* indexes
+      (WHERE is_sent/is_complete = FALSE). Aurora DSQL doesn't support
+      partial indexes, so production never got them (the failure was
+      printed as "queued"). Replace them with plain indexes on the same
+      columns, which DSQL does support and which still serve the
+      "pending, ordered by time" queries.
+    - task_logs: production is missing all three indexes migration 016
+      defines (the per-task log lookups scan the table).
+
+    Creates use IF NOT EXISTS, so databases that already have an index
+    are unchanged. A failure here is a real error (raised), not a warning.
+    """
+
+    INDEXES = [
+        ("idx_reminders_due", "reminders", "is_sent, remind_at"),
+        ("idx_timers_due", "timers", "is_complete, end_time"),
+        ("idx_task_logs_task_name", "task_logs", "task_name, started_at"),
+        ("idx_task_logs_guild", "task_logs", "guild_id, started_at"),
+        ("idx_task_logs_status", "task_logs", "status, started_at"),
+    ]
+    PARTIAL = ["idx_reminders_pending", "idx_timers_active"]
+
+    def __init__(self):
+        super().__init__("044", "Replace partial reminder/timer indexes; add missing task_logs indexes")
+
+    def up(self):
+        for name in self.PARTIAL:
+            existing = db.execute_query(
+                "SELECT 1 FROM pg_indexes WHERE schemaname = 'app' AND indexname = %s", (name,))
+            if existing:
+                print(f"   📋 Dropping partial index app.{name}...")
+                db.execute_query(f"DROP INDEX app.{name}", fetch=False)
+        for name, table, columns in self.INDEXES:
+            db.execute_query(
+                f"CREATE INDEX ASYNC IF NOT EXISTS {name} ON app.{table} ({columns})", fetch=False)
+            print(f"   ✅ Index {name} on {table}({columns})")
+
 # List of all migrations in order
 MIGRATIONS = [
     Migration001(),
@@ -1730,12 +1771,8 @@ MIGRATIONS = [
     # dropped: it's redundant now that 036 checks both column names itself
     # before folding and dropping the whole table anyway.
     Migration035(),  # Rename message_audit_logs.action to event_type
-    # 036 (fold counting_penalties into scheduled_roles, then drop it) is
-    # disabled for now -- the role running migrations doesn't own that
-    # table and DROP TABLE needs ownership same as ALTER. Not required for
-    # the bot to run (nothing reads/writes counting_penalties anymore
-    # either way); re-enable once that table's ownership is sorted out.
-    # Migration036(),
+    Migration036(),  # Fold counting_penalties into scheduled_roles, then drop it
+                     # (production no longer has the table: a no-op there)
     Migration037(),  # Add enabled column to role_rules
     Migration038(),  # Drop message_audit_logs (feature removed)
     Migration039(),  # Add rules_agreement_log table
@@ -1743,7 +1780,49 @@ MIGRATIONS = [
     Migration041(),  # Add member_departure_roles and verify_sticky_roles tables
     Migration042(),  # Drop starboard_boards and starboard_posts (feature removed)
     Migration043(),  # Reconcile alarms/persistent_panels/member_activity with database.py
+    Migration044(),  # Replace partial reminder/timer indexes; add task_logs indexes
 ]
+
+BASELINE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'baseline_schema.sql')
+
+
+def load_baseline():
+    """(version, [statements]) from baseline_schema.sql."""
+    text = open(BASELINE_FILE).read()
+    version = None
+    body = []
+    for line in text.splitlines():
+        if line.startswith('-- baseline-version:'):
+            version = line.split(':', 1)[1].strip()
+        elif not line.startswith('--'):
+            body.append(line)
+    statements = [st.strip() for st in '\n'.join(body).split(';') if st.strip()]
+    if not version:
+        raise RuntimeError(f"{BASELINE_FILE} has no '-- baseline-version:' line")
+    return version, statements
+
+
+def _schema_is_empty():
+    rows = db.execute_query(
+        "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'app'")
+    return not rows or rows[0][0] == 0
+
+
+def apply_baseline():
+    """Build an empty schema straight from the baseline and mark every
+    migration up to the baseline version as applied."""
+    version, statements = load_baseline()
+    print(f"📦 Empty schema: creating it from the baseline (production as of migration {version})...")
+    for statement in statements:
+        db.execute_query(statement, fetch=False)
+    covered = [m for m in MIGRATIONS if m.version <= version]
+    db.execute_many(
+        "INSERT INTO app.schema_migrations (version, description) VALUES (%s, %s)",
+        [(m.version, f"{m.description} (baseline)") for m in covered])
+    print(f"   ✅ Created {sum(1 for s in statements if s.upper().startswith('CREATE TABLE'))} tables; "
+          f"marked {len(covered)} migrations through {version} as applied")
+    return len(covered)
+
 
 def get_applied_migrations():
     """Get list of already applied migration versions"""
@@ -1785,9 +1864,19 @@ def _ensure_table_ownership():
     current_user = current_user_row[0][0] if current_user_row else None
     print(f"   Connected as: {current_user!r}")
 
-    tables = db.execute_query(
-        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'app'"
-    ) or []
+    # Only tables some other role owns. On Aurora DSQL (which has no
+    # ALTER ... OWNER) the bot's role owns every table already, so this is
+    # a no-op there instead of 30-odd failed ALTERs per deploy.
+    try:
+        tables = db.execute_query(
+            "SELECT tablename FROM pg_tables WHERE schemaname = 'app' AND tableowner <> current_user"
+        ) or []
+    except Exception as e:
+        print(f"   ⚠️ Could not check table ownership ({e}); continuing")
+        return
+    if not tables:
+        print("   ✅ Already owns every table")
+        return
     failed = []
     for (table_name,) in tables:
         try:
@@ -1821,8 +1910,13 @@ def apply_migrations():
         # before migration 001 can create app.schema_migrations.
         db.execute_query("CREATE SCHEMA IF NOT EXISTS app", fetch=False)
 
-    print("🔑 Ensuring table ownership before migrating...")
-    _ensure_table_ownership()
+    if _schema_is_empty() and os.getenv('MIGRATE_FROM_SCRATCH') != '1':
+        # New database: start from production's real structure instead of
+        # replaying the whole history (MIGRATE_FROM_SCRATCH=1 replays it).
+        apply_baseline()
+    else:
+        print("🔑 Ensuring table ownership before migrating...")
+        _ensure_table_ownership()
 
     # Get applied migrations
     applied = get_applied_migrations()

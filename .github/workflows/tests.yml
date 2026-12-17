@@ -78,4 +78,4 @@ jobs:
         pip install -r requirements-dev.txt
 
     - name: Database tests
-      run: pytest tests/test_sql_against_schema.py tests/test_schema_tools.py tests/test_db_schema.py -v
+      run: pytest tests/test_sql_against_schema.py tests/test_schema_tools.py tests/test_db_schema.py tests/test_baseline.py -v

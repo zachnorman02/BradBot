@@ -715,6 +715,59 @@ def _schema_arg(s):
     return s
 
 
+# Postgres reserved words that can't be bare column names.
+_RESERVED = {
+    'all', 'analyse', 'analyze', 'and', 'any', 'array', 'as', 'asc', 'asymmetric', 'both', 'case', 'cast',
+    'check', 'collate', 'column', 'constraint', 'create', 'current_date', 'current_role', 'current_time',
+    'current_timestamp', 'current_user', 'default', 'deferrable', 'desc', 'distinct', 'do', 'else', 'end',
+    'except', 'false', 'fetch', 'for', 'foreign', 'from', 'grant', 'group', 'having', 'in', 'initially',
+    'intersect', 'into', 'lateral', 'leading', 'limit', 'localtime', 'localtimestamp', 'not', 'null',
+    'offset', 'on', 'only', 'or', 'order', 'placing', 'primary', 'references', 'returning', 'select',
+    'session_user', 'some', 'symmetric', 'table', 'then', 'to', 'trailing', 'true', 'union', 'unique',
+    'user', 'using', 'variadic', 'when', 'where', 'window', 'with',
+}
+
+
+def dump_ddl(conn, schema, as_schema=PRODUCTION):
+    """CREATE statements that rebuild `schema`'s structure (no data),
+    written against `as_schema`. Tables first, then secondary indexes
+    (written ASYNC; the bot's Database turns that into a plain CREATE
+    INDEX on Postgres)."""
+    tables = load_schema(conn, schema)
+    if not tables:
+        raise Refused(f"schema {schema!r} has no tables")
+    def ident(name):
+        # Quote only when needed, so the file reads like hand-written SQL.
+        return name if re.match(r'^[a-z_][a-z0-9_]*$', name) and name not in _RESERVED else f'"{name}"'
+
+    out = []
+    for t in sorted(tables.values(), key=lambda t: t.name):
+        lines = []
+        for c in t.columns:
+            line = f"    {ident(c.name)} {c.type_sql.upper() if c.type_sql.islower() else c.type_sql}"
+            if c.default:
+                line += f" DEFAULT {c.default}"
+            if not c.nullable and c.name not in t.pk:
+                line += " NOT NULL"
+            lines.append(line)
+        if t.pk:
+            lines.append(f"    PRIMARY KEY ({', '.join(map(ident, t.pk))})")
+        for cols in t.uniques.values():
+            lines.append(f"    UNIQUE ({', '.join(map(ident, cols))})")
+        out.append(f"CREATE TABLE {as_schema}.{t.name} (\n" + ',\n'.join(lines) + "\n)")
+    for t in sorted(tables.values(), key=lambda t: t.name):
+        for name, normalized in sorted(t.indexes.items()):
+            m = re.match(r'^CREATE (UNIQUE )?INDEX (\S+) ON <schema>\.(.*)$', normalized, re.I)
+            out.append(f'CREATE {m.group(1) or ""}INDEX ASYNC IF NOT EXISTS {name} ON {as_schema}.{m.group(3)}')
+    return out
+
+
+def cmd_dump_ddl(conn, args):
+    for stmt in dump_ddl(conn, args.schema):
+        print(stmt + ';\n')
+    return EXIT_OK
+
+
 def cmd_inspect(conn, args):
     tables = load_schema(conn, args.schema)
     out = {
@@ -814,6 +867,10 @@ def build_parser():
     s = sub.add_parser('inspect', help='read-only summary of a schema')
     s.add_argument('schema', type=_schema_arg)
     s.set_defaults(func=cmd_inspect)
+
+    s = sub.add_parser('dump-ddl', help="print CREATE statements for a schema's structure (read-only)")
+    s.add_argument('schema', type=_schema_arg)
+    s.set_defaults(func=cmd_dump_ddl)
 
     s = sub.add_parser('diff', help='compare two schemas (read-only)')
     s.add_argument('a', type=_schema_arg)
