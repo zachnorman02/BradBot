@@ -109,6 +109,8 @@ def _walk(component, path, problems):
             value, max_len = component.get("value"), component.get("max_length")
             if isinstance(value, str) and max_len and len(value) > max_len:
                 problems.append(f"{path}.value: {len(value)} > max_length {max_len}")
+        if component.get("min_values") == 0 and component.get("required", True):
+            problems.append(f"{path}: min_values=0 on a required component (needs required=False)")
         options = component.get("options")
         if isinstance(options, list):
             if len(options) > MAX_OPTIONS:

@@ -155,7 +155,7 @@ class DenyLogModal(discord.ui.Modal, title="Role Deny Logging"):
     channel = discord.ui.Label(
         text="Log Channel",
         description="Required for Set. Ignored for Test/Clear.",
-        component=discord.ui.ChannelSelect(min_values=0, max_values=1, channel_types=[discord.ChannelType.text]),
+        component=discord.ui.ChannelSelect(min_values=0, max_values=1, required=False, channel_types=[discord.ChannelType.text]),
     )
     action = discord.ui.Label(
         text="Action",
