@@ -1,5 +1,6 @@
 *.pyc
 .env
+.env.schema
 .DS_Store
 *.pem
 .vscode/*

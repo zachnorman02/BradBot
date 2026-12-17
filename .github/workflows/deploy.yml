@@ -4,6 +4,21 @@ on:
   push:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      carry_over:
+        description: "main only: carry staging data over into production if the bot was on a branch"
+        type: choice
+        options: [ "repo setting", "yes", "no" ]
+        default: "repo setting"
+      refresh_staging:
+        description: "branches only: start staging over from a fresh copy of production"
+        type: boolean
+        default: false
+
+# Never run two deploys against the server at once.
+concurrency:
+  group: deploy-lightsail
+  cancel-in-progress: false
 
 jobs:
   deploy:
@@ -41,61 +56,46 @@ jobs:
       with:
         ssh-private-key: ${{ secrets.LIGHTSAIL_SSH_KEY }}
 
+    - name: Resolve database options
+      id: db
+      run: |
+        # Carry-over default comes from the CARRY_OVER_STAGING repository
+        # variable (Settings > Secrets and variables > Actions > Variables);
+        # unset means on. A manual run can override it.
+        CHOICE="${{ inputs.carry_over || 'repo setting' }}"
+        case "$CHOICE" in
+          yes) CARRY=true ;;
+          no)  CARRY=false ;;
+          *)   CARRY="${{ vars.CARRY_OVER_STAGING || 'true' }}" ;;
+        esac
+        [ "$CARRY" = "true" ] || CARRY=false
+        echo "carry_over=$CARRY" >> "$GITHUB_OUTPUT"
+        echo "refresh_staging=${{ inputs.refresh_staging == true }}" >> "$GITHUB_OUTPUT"
+        if [ "${{ steps.branch.outputs.name }}" = "main" ]; then
+          echo "Target: production schema (app); carry-over: $CARRY"
+        else
+          echo "Target: staging schema (app_staging); refresh requested: ${{ inputs.refresh_staging == true }}"
+        fi
+
     - name: Deploy to Lightsail
       env:
         DEPLOY_BRANCH: ${{ steps.branch.outputs.name }}
+        CARRY_OVER: ${{ steps.db.outputs.carry_over }}
+        REFRESH_STAGING: ${{ steps.db.outputs.refresh_staging }}
       run: |
-        ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.LIGHTSAIL_HOST }} "BRANCH='$DEPLOY_BRANCH' bash -s" << 'EOF'
-          echo "Deploying branch: $BRANCH"
-          # Clone repo if it doesn't exist, otherwise switch to and update the target branch
-          if [ ! -d "/home/ubuntu/bradbot" ]; then
-            echo "Cloning repository..." &&
-            cd /home/ubuntu &&
-            git clone -b "$BRANCH" https://github.com/zachnorman02/BradBot.git bradbot &&
-            cd bradbot
-          else
-            echo "Updating repository..." &&
-            cd /home/ubuntu/bradbot &&
-            git fetch origin &&
-            git checkout -B "$BRANCH" "origin/$BRANCH"
-          fi &&
-          git submodule update --init --recursive &&
-          # apt/dpkg locks can be briefly held by unattended-upgrades or a
-          # concurrent apt process on the host; wait rather than hard-fail.
-          echo "Waiting for apt/dpkg lock if held..." &&
-          timeout 300 bash -c 'while sudo fuser /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock /var/cache/apt/archives/lock >/dev/null 2>&1; do echo "  still locked, waiting..."; sleep 5; done' &&
-          # Ensure system packages are up-to-date and install required packages
-          echo "Installing system dependencies..." &&
-          sudo apt-get update && sudo apt-get install -y ffmpeg python3-venv python3-pip virtualenv jq curl unzip postgresql-client &&
-          # Install Deno if not present
-          if ! command -v deno &> /dev/null; then
-            echo "Installing Deno..." &&
-            curl -fsSL https://deno.land/install.sh | sh &&
-            export DENO_INSTALL="$HOME/.deno" &&
-            export PATH="$DENO_INSTALL/bin:$PATH"
-          fi &&
-          # Create virtual environment (always recreate to ensure it's working)
-          echo "Creating virtual environment..." &&
-          rm -rf venv &&
-          virtualenv venv &&
-          echo "Virtual environment created successfully" &&
-          source venv/bin/activate &&
-          pip install -r requirements.txt &&
-          echo "Updating systemd service file..." &&
-          sudo cp bradbot.service /etc/systemd/system/bradbot.service &&
-          sudo systemctl daemon-reload &&
-          # Make sure the bot comes back on its own after a reboot (e.g. OS
-          # updates). Idempotent -- a no-op if it's already enabled.
-          sudo systemctl enable bradbot &&
-          echo "Stopping bot to run migrations..." &&
-          sudo systemctl stop bradbot &&
-          echo "Running database migrations with .env file..." &&
-          sudo -u ubuntu bash -c "cd /home/ubuntu/bradbot && source venv/bin/activate && set -a && source .env && set +a && python scripts/migrate.py migrate" &&
-          echo "Starting bot..." &&
-          sudo systemctl start bradbot &&
-          echo "Deployment complete!"
-        EOF
-        
+        # The server-side steps live in scripts/deploy_server.sh (from this
+        # checkout). Branches deploy onto the app_staging schema; main onto
+        # app, carrying staging data over if enabled.
+        ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.LIGHTSAIL_HOST }} \
+          "BRANCH='$DEPLOY_BRANCH' CARRY_OVER='$CARRY_OVER' REFRESH_STAGING='$REFRESH_STAGING' bash -s" \
+          < scripts/deploy_server.sh
+
+    - name: Deploy summary
+      if: always()
+      run: |
+        ssh -o StrictHostKeyChecking=no ubuntu@${{ secrets.LIGHTSAIL_HOST }} \
+          'cat /tmp/bradbot-deploy-summary.md 2>/dev/null' >> "$GITHUB_STEP_SUMMARY" || true
+
     - name: Health Check
       run: |
         echo "Waiting for bot to initialize..."

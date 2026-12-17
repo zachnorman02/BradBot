@@ -158,7 +158,7 @@ async def on_ready():
         db.init_pool()
         # Test the connection with a simple query
         db.execute_query("SELECT 1")
-        logger.info("Database connected successfully")
+        logger.info(f"Database connected successfully (schema: {db.schema})")
         
         # Initialize all database tables
         try:

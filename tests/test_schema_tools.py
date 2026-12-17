@@ -152,3 +152,9 @@ def test_cli_exit_codes(st):
     r = _run('scripts/schema_tools.py', '--github', 'carry-over', '--staging', STAGING,
              '--prod', PROD, '--backup', BACKUP, '--yes')
     assert r.returncode == 3 and '::warning::' in r.stdout
+
+
+def test_missing_schema_gives_the_fix(st):
+    tools, conn = st
+    with pytest.raises(tools.Refused, match='CREATE SCHEMA IF NOT EXISTS st_nope'):
+        tools.copy_schema(conn, PROD, 'st_nope')

@@ -520,12 +520,25 @@ def table_counts(conn, schema, tables):
     return out
 
 
+def require_schemas(conn, *schemas):
+    """Fail early, with the fix, if a schema doesn't exist or isn't usable.
+    (On DSQL the bot's role can't create schemas; an admin has to.)"""
+    for s in schemas:
+        rows = conn.query("SELECT has_schema_privilege(%s, 'USAGE'), has_schema_privilege(%s, 'CREATE') "
+                          "FROM pg_namespace WHERE nspname = %s", (s, s, s))
+        if not rows or not all(rows[0]):
+            problem = "doesn't exist" if not rows else "isn't usable by this role"
+            raise Refused(f"schema {s!r} {problem}. As an admin, run: CREATE SCHEMA IF NOT EXISTS {s}; "
+                          f'GRANT USAGE, CREATE ON SCHEMA {s} TO "{conn.db.user}";')
+
+
 def copy_schema(conn, source, target, indexes=True, dry_run=False):
     """Replace target's tables with a copy of source's (structure + rows)."""
     if target == PRODUCTION:
         raise Refused(f"copy never writes to {PRODUCTION!r}; use carry-over or restore")
     if source == target:
         raise Refused("source and target are the same schema")
+    require_schemas(conn, source, target)
     tables = load_schema(conn, source)
     if not tables:
         raise Refused(f"schema {source!r} has no tables (wrong name, or no access?)")
@@ -602,6 +615,7 @@ def carry_over(conn, staging, prod=PRODUCTION, backup='app_backup', dry_run=Fals
     if staging == backup:
         raise Refused("staging and backup must be different schemas")
 
+    require_schemas(conn, staging, prod, backup)
     st, pr = load_schema(conn, staging), load_schema(conn, prod)
     if not st:
         raise Skipped(f"{staging} has no tables; nothing to carry over")
