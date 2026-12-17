@@ -34,13 +34,15 @@ DISCORD_TOKEN=your_dev_bot_token_here
 
 > **Note**: AWS credentials (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) are optional. Without them, TTS and S3 features won't work locally, but everything else will. GitHub token is also optional unless testing issue commands.
 >
+> `.env.example` already sets `DB_DIALECT=postgres` (translates the DSQL-only `CREATE INDEX ASYNC` for plain Postgres and creates the `app` schema during migrations) and `SKIP_SECRETS_MANAGER=1`. Keep both for local runs.
+>
 > **Careful with AWS credentials**: if you have AWS credentials configured on your machine (e.g. via `aws configure` or an existing `AWS_PROFILE`), BradBot will use them to pull the production secret (`BradBot/creds`) and overlay it onto your `.env` values — including `DISCORD_TOKEN`. That means your dev bot can silently connect as the *production* bot. Set `SKIP_SECRETS_MANAGER=1` in your `.env` (or the environment) to make local runs use only `.env`, no Secrets Manager lookup.
 
 ## 4. Start PostgreSQL
 
 ### Docker
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
 
 ### Local install
@@ -77,10 +79,10 @@ Invite your dev bot to a test guild and run `/admin ops sync` (or `:resync`) aft
 
 ```bash
 # Inspect DB tables (Docker example)
-docker-compose exec postgres psql -U bradbot -d bradbot
+docker compose exec postgres psql -U bradbot -d bradbot
 \dt main.*
 
 # Drop & recreate DB
-docker-compose down -v && docker-compose up -d
+docker compose down -v && docker compose up -d
 python scripts/migrate.py migrate
 ```

@@ -3,6 +3,7 @@ Database connection and utilities for BradBot
 Supports Aurora DSQL with IAM authentication
 """
 import os
+import re
 import json
 import time
 import boto3
@@ -33,6 +34,12 @@ class Database:
         self.user = os.getenv('DB_USER', 'bradbotrole')
         self.use_iam_auth = os.getenv('USE_IAM_AUTH', 'true').lower() == 'true'
         self.region = os.getenv('AWS_REGION', 'us-east-1')
+        # "dsql" (production, Aurora DSQL) or "postgres" (local Docker /
+        # plain PostgreSQL). Defaults to dsql so production is unaffected
+        # unless this is explicitly set.
+        self.dialect = os.getenv('DB_DIALECT', 'dsql').strip().lower()
+        if self.dialect not in ('dsql', 'postgres'):
+            raise ValueError(f"DB_DIALECT must be 'dsql' or 'postgres', got {self.dialect!r}")
         self.connection_pool: Optional[pool.SimpleConnectionPool] = None
         self.persistent_panel_ids = set()
         
@@ -126,8 +133,22 @@ class Database:
             self.connection_pool.closeall()
             self.connection_pool = None
     
+    _ASYNC_INDEX_RE = re.compile(r'\bINDEX\s+ASYNC\b', re.IGNORECASE)
+
+    def _adapt_query(self, query: str) -> str:
+        """Translate DSQL-only syntax for plain PostgreSQL.
+
+        Queries (migrations especially) are written for Aurora DSQL. The only
+        DSQL-specific syntax plain Postgres rejects is CREATE INDEX ASYNC, so
+        on DB_DIALECT=postgres that becomes an ordinary CREATE INDEX.
+        """
+        if self.dialect == 'postgres':
+            return self._ASYNC_INDEX_RE.sub('INDEX', query)
+        return query
+
     def execute_query(self, query: str, params: tuple = None, fetch: bool = True):
         """Execute a query and return results"""
+        query = self._adapt_query(query)
         conn = None
         start = time.monotonic()
         try:
@@ -153,6 +174,7 @@ class Database:
 
     def execute_many(self, query: str, params_list: list):
         """Execute a query with multiple parameter sets"""
+        query = self._adapt_query(query)
         conn = None
         start = time.monotonic()
         try:

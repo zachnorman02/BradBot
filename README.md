@@ -25,13 +25,13 @@ BradBot is a feature-rich Discord bot that powers moderation tools, boosters, po
 ## Quick Start (Local Development)
 
 ```bash
-git clone https://github.com/zachnorman02/BradBot.git
+git clone --recurse-submodules https://github.com/zachnorman02/BradBot.git
 cd BradBot
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
 # Edit .env and add your DISCORD_TOKEN
-docker-compose up -d  # Start PostgreSQL
+docker compose up -d  # Start PostgreSQL
 python scripts/migrate.py migrate
 python main.py
 ```

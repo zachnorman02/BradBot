@@ -1695,6 +1695,12 @@ def apply_migrations():
     # Initialize database connection
     db.init_pool()
 
+    if db.dialect == 'postgres':
+        # Production DSQL had the app schema created once by hand
+        # (scripts/migrate_schema_data.py); a fresh local database needs it
+        # before migration 001 can create app.schema_migrations.
+        db.execute_query("CREATE SCHEMA IF NOT EXISTS app", fetch=False)
+
     print("🔑 Ensuring table ownership before migrating...")
     _ensure_table_ownership()
 
