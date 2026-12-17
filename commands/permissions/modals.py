@@ -214,7 +214,13 @@ class DenyLogModal(discord.ui.Modal, title="Role Deny Logging"):
         if not channels:
             await interaction.response.send_message("Select a channel to set as the log channel.", ephemeral=True)
             return
-        channel = channels[0]
+        # A ChannelSelect yields partial AppCommandChannel objects, which have
+        # no permissions_for()/send() -- resolve to the real channel first.
+        try:
+            channel = channels[0].resolve() or await channels[0].fetch()
+        except discord.HTTPException as e:
+            await interaction.response.send_message(f"Could not access {channels[0].mention}: {e}", ephemeral=True)
+            return
         me = interaction.guild.me
         if me and not channel.permissions_for(me).send_messages:
             await interaction.response.send_message(f"I cannot send messages in {channel.mention}. Please grant Send Messages and try again.", ephemeral=True)
