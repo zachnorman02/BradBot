@@ -198,7 +198,10 @@ async def process_message_links(message: discord.Message) -> dict | None:
             print(f"Error checking guild link replacement setting: {e}")
     
     # Find URLs in message
-    url_pattern = re.compile(r'https?://[^\s<>()]+')
+    # Stop at "||" (Discord's spoiler marker) so a link like
+    # "||https://x.com/...||" doesn't pull the closing marker into the URL.
+    # A lone "|" is still allowed since it can legitimately appear in URLs.
+    url_pattern = re.compile(r'https?://(?:[^\s<>()|]|\|(?!\|))+')
     raw_urls = url_pattern.findall(message.content)
 
     # Filter suppressed URLs and normalize trailing punctuation for matching.
