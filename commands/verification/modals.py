@@ -34,7 +34,7 @@ class VerifySettingsModal(discord.ui.Modal, title="Rules Agreement Settings"):
     )
     message_urls = discord.ui.Label(
         text="Tracked Message URLs (optional)",
-        description="Prefilled with what's currently tracked. One per line (or comma-separated) -- this REPLACES the whole list, so edit in place rather than typing only a new one. Clearing this box does nothing (use /verify clear to actually stop tracking).",
+        description="One per line. REPLACES the whole list, so edit in place. Blank keeps it (/verify clear stops).",
         component=discord.ui.TextInput(style=discord.TextStyle.paragraph, required=False, max_length=2000),
     )
 
@@ -143,7 +143,7 @@ class StickyRolesModal(discord.ui.Modal, title="Sticky Roles"):
     one step instead of three near-identical commands."""
     roles = discord.ui.Label(
         text="Sticky Roles",
-        description="Reassigned automatically when a member is verified, if they held the role when they last left. Replaces the whole list -- deselect a role here to stop reassigning it.",
+        description="Re-given on verify if held when the member last left. Replaces the list; deselect to stop.",
         component=discord.ui.RoleSelect(min_values=0, max_values=25, required=False),
     )
 

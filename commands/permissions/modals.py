@@ -159,7 +159,7 @@ class DenyLogModal(discord.ui.Modal, title="Role Deny Logging"):
     )
     action = discord.ui.Label(
         text="Action",
-        description="Set starts logging attempts to the channel above; Test posts a sample message; Clear disables logging.",
+        description="Set: log attempts to the channel above. Test: post a sample message. Clear: stop logging.",
         component=discord.ui.Select(options=[
             discord.SelectOption(label="Set", value="set", description="Start logging attempts to the selected channel"),
             discord.SelectOption(label="Test", value="test", description="Post a test message to the configured channel"),
