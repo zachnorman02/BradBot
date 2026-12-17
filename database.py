@@ -40,6 +40,13 @@ class Database:
         self.dialect = os.getenv('DB_DIALECT', 'dsql').strip().lower()
         if self.dialect not in ('dsql', 'postgres'):
             raise ValueError(f"DB_DIALECT must be 'dsql' or 'postgres', got {self.dialect!r}")
+        # Which schema holds the bot's tables. "app" is production; branch
+        # deploys point the bot at a staging copy (e.g. "app_staging"). All
+        # SQL in the codebase is written against "app" and retargeted in
+        # _adapt_query, so the default leaves every query byte-for-byte as-is.
+        self.schema = os.getenv('DB_SCHEMA', 'app').strip()
+        if not self._SCHEMA_NAME_RE.match(self.schema):
+            raise ValueError(f"DB_SCHEMA must be a lowercase identifier (letters, digits, _), got {self.schema!r}")
         self.connection_pool: Optional[pool.SimpleConnectionPool] = None
         self.persistent_panel_ids = set()
         
@@ -134,14 +141,37 @@ class Database:
             self.connection_pool = None
     
     _ASYNC_INDEX_RE = re.compile(r'\bINDEX\s+ASYNC\b', re.IGNORECASE)
+    _SCHEMA_NAME_RE = re.compile(r'^[a-z_][a-z0-9_]*$')
+    # "app.<identifier>" not preceded by a word character or dot (so
+    # "whatsapp.com" / "x.app.y" are left alone).
+    _SCHEMA_QUALIFIED_RE = re.compile(r'(?<![\w.])app\.(?=["A-Za-z_])')
+    # "SCHEMA app" in CREATE SCHEMA / GRANT ... IN SCHEMA statements.
+    _SCHEMA_KEYWORD_RE = re.compile(r'\b(SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?)app\b', re.IGNORECASE)
+    # The 'app' string literal, as used in information_schema lookups
+    # (table_schema = 'app').
+    _SCHEMA_LITERAL_RE = re.compile(r"'app'")
+
+    def retarget_schema(self, query: str, schema: str = None) -> str:
+        """Rewrite references to the "app" schema to `schema` (default:
+        DB_SCHEMA). A no-op when the target is "app"."""
+        schema = schema or self.schema
+        if schema == 'app':
+            return query
+        query = self._SCHEMA_QUALIFIED_RE.sub(f'{schema}.', query)
+        query = self._SCHEMA_KEYWORD_RE.sub(lambda m: m.group(1) + schema, query)
+        return self._SCHEMA_LITERAL_RE.sub(f"'{schema}'", query)
 
     def _adapt_query(self, query: str) -> str:
-        """Translate DSQL-only syntax for plain PostgreSQL.
+        """Adapt a query to this connection's schema and dialect.
 
-        Queries (migrations especially) are written for Aurora DSQL. The only
-        DSQL-specific syntax plain Postgres rejects is CREATE INDEX ASYNC, so
-        on DB_DIALECT=postgres that becomes an ordinary CREATE INDEX.
+        - Schema: queries are written against "app"; retarget_schema points
+          them at DB_SCHEMA (no-op for "app").
+        - Dialect: queries (migrations especially) are written for Aurora
+          DSQL. The only DSQL-specific syntax plain Postgres rejects is
+          CREATE INDEX ASYNC, so on DB_DIALECT=postgres that becomes an
+          ordinary CREATE INDEX.
         """
+        query = self.retarget_schema(query)
         if self.dialect == 'postgres':
             return self._ASYNC_INDEX_RE.sub('INDEX', query)
         return query
