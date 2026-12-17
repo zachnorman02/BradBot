@@ -72,7 +72,13 @@ def test_rejects_unsafe_schema_names(monkeypatch, bad):
 
 
 # One-off historical scripts that manage schemas themselves, outside the bot.
-DIRECT_DB_ALLOWED = {"database.py", os.path.join("scripts", "migrate_schema_data.py")}
+# scripts/schema_tools.py works across several schemas by name and manages
+# its own transactions (batching), so it names schemas explicitly instead.
+DIRECT_DB_ALLOWED = {
+    "database.py",
+    os.path.join("scripts", "migrate_schema_data.py"),
+    os.path.join("scripts", "schema_tools.py"),
+}
 
 
 def test_no_sql_bypasses_database_class():
