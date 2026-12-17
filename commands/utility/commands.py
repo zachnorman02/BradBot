@@ -60,7 +60,7 @@ class UtilityGroup(app_commands.Group):
                 if remind_at is None:
                     await interaction.response.send_message(
                         "❌ Invalid time format. Use:\n"
-                        "• Duration: `5m`, `2h`, `1d`, `30s`\n"
+                        "• Duration: `5m`, `2h30m`, `in 3 hours`, `1 day`\n"
                         "• Date: `2025-12-25`, `Dec 25`, `tomorrow`\n"
                         "• Date + Time: `Dec 25 3pm`, `tomorrow 2pm`, `2025-12-25 14:30`",
                         ephemeral=True,
