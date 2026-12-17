@@ -1575,6 +1575,47 @@ class Migration041(Migration):
         print("   ✅ Created verify_sticky_roles table")
 
 
+class Migration042(Migration):
+    """Drop starboard_boards and starboard_posts -- the starboard feature
+    was removed entirely (commands/starboard, core/starboard.py, the
+    reaction hooks in main.py and database.py's starboard methods), so
+    nothing reads or writes these tables anymore.
+
+    Both tables were expected to be empty. Rather than trust that, this
+    refuses to drop a table that still has rows, so the migration fails
+    (and isn't recorded) instead of silently deleting data.
+    """
+
+    TABLES = ("starboard_posts", "starboard_boards")
+
+    def __init__(self):
+        super().__init__("042", "Drop starboard_boards and starboard_posts (feature removed)")
+
+    def up(self):
+        for table in self.TABLES:
+            exists = db.execute_query(
+                """
+                SELECT 1 FROM information_schema.tables
+                WHERE table_schema = 'app' AND table_name = %s
+                """,
+                (table,),
+            )
+            if not exists:
+                print(f"   ⏭️  app.{table} doesn't exist, skipping")
+                continue
+
+            row_count = db.execute_query(f"SELECT COUNT(*) FROM app.{table}")[0][0]
+            if row_count:
+                raise RuntimeError(
+                    f"app.{table} still has {row_count} row(s); refusing to drop it. "
+                    f"Export or clear it first if that data isn't needed."
+                )
+
+            print(f"   📋 Dropping app.{table}...")
+            db.execute_query(f"DROP TABLE IF EXISTS app.{table}", fetch=False)
+            print(f"   ✅ Dropped app.{table}")
+
+
 # List of all migrations in order
 MIGRATIONS = [
     Migration001(),
@@ -1623,6 +1664,7 @@ MIGRATIONS = [
     Migration039(),  # Add rules_agreement_log table
     Migration040(),  # Add left_at to rules_agreement_log
     Migration041(),  # Add member_departure_roles and verify_sticky_roles tables
+    Migration042(),  # Drop starboard_boards and starboard_posts (feature removed)
 ]
 
 def get_applied_migrations():
