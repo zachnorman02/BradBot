@@ -101,9 +101,11 @@ GRANT USAGE, CREATE ON SCHEMA app_backup TO "BradBotUser";
 
 If one is missing, the deploy fails early and prints exactly these statements. (DSQL allows 10 schemas per database; this uses 3.)
 
-### New databases and the baseline
+### Migrations and the baseline
 
-An empty schema is created from `scripts/baseline_schema.sql` (production's structure as of the migration named in its header) rather than by replaying every migration; existing schemas, production included, just apply pending migrations. After new migrations are live in production, the baseline can be moved forward with `schema_tools.py dump-ddl` (instructions are in the file's header).
+- An empty schema is created from `scripts/baseline_schema.sql`: production's structure, captured from its catalog, as of the version in the file's header.
+- An existing schema (production, staging, local) applies whatever in `scripts/migrate.py`'s `MIGRATIONS` it hasn't recorded. That list only holds steps some live database still needs: today just `044`, which brings production from 035 up to the baseline. New migrations go after it (`045`, ...); write them to check before changing and to use one DDL statement per call.
+- Once production has applied them, move the baseline forward (steps in the file's header) and delete the migrations it covers, so the list stays short. The old 001-043 live in git history.
 
 ### Schema tools
 

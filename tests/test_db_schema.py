@@ -76,7 +76,6 @@ def test_rejects_unsafe_schema_names(monkeypatch, bad):
 # its own transactions (batching), so it names schemas explicitly instead.
 DIRECT_DB_ALLOWED = {
     "database.py",
-    os.path.join("scripts", "migrate_schema_data.py"),
     os.path.join("scripts", "schema_tools.py"),
 }
 

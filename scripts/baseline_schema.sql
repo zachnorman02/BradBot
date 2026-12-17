@@ -3,18 +3,17 @@
 --
 -- The structure of production's `app` schema as of migration 044, captured
 -- from the live catalog (scripts/schema_tools.py dump-ddl), not replayed
--- from the migration history. scripts/migrate.py builds a brand-new, empty
--- schema from this file and records migrations 001-044 as applied, so new
--- databases (local dev, CI) match production exactly, including the
--- out-of-band drift the old migrations never captured. Existing databases
--- ignore this file and keep applying migrations normally.
+-- from migration history. scripts/migrate.py builds any brand-new, empty
+-- schema from this file and records the baseline version as applied, so
+-- new databases (local dev, CI) match production exactly. Existing
+-- databases ignore it and apply pending migrations as usual.
 --
--- To move the baseline forward after new migrations are live in
--- production: apply them to a copy of production, regenerate with
---   python scripts/schema_tools.py dump-ddl <schema>
--- and bump baseline-version. tests/test_baseline.py checks that a database
--- built from this file plus later migrations has the same structure as one
--- that applied the migrations to the previous state.
+-- Moving it forward, once newer migrations are live in production:
+--   1. Copy production somewhere (schema_tools.py copy app app_staging)
+--      and confirm it's fully migrated.
+--   2. python scripts/schema_tools.py dump-ddl app_staging > body.sql,
+--      replace everything below this header with it, bump baseline-version.
+--   3. Delete the migrations it now covers from scripts/migrate.py.
 --
 -- Written against schema `app`; the bot retargets it to DB_SCHEMA, and on
 -- plain Postgres CREATE INDEX ASYNC becomes CREATE INDEX.
