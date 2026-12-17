@@ -84,6 +84,9 @@ jobs:
           echo "Updating systemd service file..." &&
           sudo cp bradbot.service /etc/systemd/system/bradbot.service &&
           sudo systemctl daemon-reload &&
+          # Make sure the bot comes back on its own after a reboot (e.g. OS
+          # updates). Idempotent -- a no-op if it's already enabled.
+          sudo systemctl enable bradbot &&
           echo "Stopping bot to run migrations..." &&
           sudo systemctl stop bradbot &&
           echo "Running database migrations with .env file..." &&
