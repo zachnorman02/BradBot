@@ -36,6 +36,8 @@ DISCORD_TOKEN=your_dev_bot_token_here
 >
 > `.env.example` already sets `DB_DIALECT=postgres` (translates the DSQL-only `CREATE INDEX ASYNC` for plain Postgres and creates the `app` schema during migrations) and `SKIP_SECRETS_MANAGER=1`. Keep both for local runs.
 >
+> To run the database tests (migrations, every SQL statement checked against the schema, and the staging/carry-over tools) against your local Postgres: `BRADBOT_PG_TESTS=1 pytest tests/test_sql_against_schema.py tests/test_schema_tools.py`. They create and drop their own scratch schemas and leave `app` alone.
+>
 > **Careful with AWS credentials**: if you have AWS credentials configured on your machine (e.g. via `aws configure` or an existing `AWS_PROFILE`), BradBot will use them to pull the production secret (`BradBot/creds`) and overlay it onto your `.env` values — including `DISCORD_TOKEN`. That means your dev bot can silently connect as the *production* bot. Set `SKIP_SECRETS_MANAGER=1` in your `.env` (or the environment) to make local runs use only `.env`, no Secrets Manager lookup.
 
 ## 4. Start PostgreSQL

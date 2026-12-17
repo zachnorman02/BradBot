@@ -1,7 +1,7 @@
 """Integration tests for scripts/schema_tools.py against a real Postgres.
 
 Needs a database the tests may freely create schemas in. Set
-SCHEMA_TOOLS_TEST_DB=1 plus the usual DB_* settings (DB_DIALECT=postgres,
+BRADBOT_PG_TESTS=1 plus the usual DB_* settings (DB_DIALECT=postgres,
 USE_IAM_AUTH=false) to run them; CI's postgres job does. Skipped otherwise,
 and refused outright against DSQL.
 """
@@ -16,8 +16,8 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, 'scripts'))
 
 pytestmark = pytest.mark.skipif(
-    os.getenv('SCHEMA_TOOLS_TEST_DB') != '1' or os.getenv('DB_DIALECT') != 'postgres',
-    reason='needs a scratch Postgres (SCHEMA_TOOLS_TEST_DB=1, DB_DIALECT=postgres)')
+    os.getenv('BRADBOT_PG_TESTS') != '1' or os.getenv('DB_DIALECT') != 'postgres',
+    reason='needs a scratch Postgres (BRADBOT_PG_TESTS=1, DB_DIALECT=postgres)')
 
 # Separate schema names so a developer's local app/app_staging are untouched.
 PROD, STAGING, BACKUP = 'st_app', 'st_app_staging', 'st_app_backup'

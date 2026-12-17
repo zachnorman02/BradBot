@@ -61,15 +61,59 @@ sudo systemctl enable --now bradbot
 journalctl -u bradbot -f
 ```
 
-## 2.5 Deploying a Non-Main Branch to Prod
+## 2.5 Branch Deploys, Staging Data, and Carry-Over
 
-`.github/workflows/deploy.yml` normally deploys `main` (auto-triggered on every push to `main`). To test a branch against the real prod bot before merging:
+The bot's tables live in one database schema, chosen by `DB_SCHEMA`:
 
-1. GitHub → **Actions** tab → **Deploy to Lightsail** → **Run workflow**.
-2. Pick the branch from the **Use workflow from** dropdown.
-3. Run it. It checks out that branch on the Lightsail host and restarts `bradbot` against it — same service, same token, same DB, so this **is** prod, not a separate staging copy.
+| Schema | Used by |
+| --- | --- |
+| `app` | Production: `main` deploys (and the default when `DB_SCHEMA` is unset) |
+| `app_staging` | Branch deploys: a copy of `app` that the branch's migrations run against |
+| `app_backup` | A copy of `app`, taken right before staging data is carried over |
 
-**To switch back:** re-run the workflow with `main` picked in the dropdown, or just push/merge to `main` — the normal push trigger redeploys it automatically. Either path is a `git checkout -B <branch> origin/<branch>` on the server, so switching back is a normal deploy, not a special rollback procedure.
+**Deploying a branch:** GitHub → **Actions** → **Deploy to Lightsail** → **Run workflow**, then pick the branch under **Use workflow from**. It's still the real bot (same token, same servers), but it runs on `app_staging`, so the branch's migrations and anything it writes stay out of production.
+
+- If the bot was on production, or on a different branch, `app_staging` is refreshed first as a fresh copy of `app`.
+- Redeploying the *same* branch keeps `app_staging` as is, so a fix can be redeployed without losing what you set up. To start over from production data instead, tick **start staging over from a fresh copy of production**.
+- If preparing staging fails (a missing schema, a broken migration), production isn't touched: the deploy puts `main` back on `app` and the run fails.
+
+**Going back to production:** deploy `main`, by merging or by a manual run with `main` picked. If the bot was on staging, the deploy *carries the staging data over* into `app`:
+
+1. It migrates `app`, then checks that `app_staging` and `app` have the same table layouts and the same applied migrations. If they don't (say, the branch had a migration that wasn't merged), it skips the carry-over with a warning and leaves `app` unchanged.
+2. It posts a per-table diff (rows added, changed, removed) to the run summary.
+3. It backs up `app` into `app_backup`, then changes only the rows that differ, in batches that stay under DSQL's per-transaction limit, and verifies the result.
+4. If anything fails partway, it restores `app` from `app_backup`, verifies that, and finishes the deploy with a warning. Only if the restore also fails does it leave the bot stopped and fail the run.
+
+To turn carry-over off by default, set the repository variable `CARRY_OVER_STAGING` to `false` (Settings → Secrets and variables → Actions → Variables); unset means on. Manual runs of `main` can override it with the **carry staging data over** choice.
+
+Which schema the bot is on is recorded on the server in `.env.schema` (git-ignored; loaded by `bradbot.service` after `.env`). It survives restarts and reboots, and the bot logs it on connect (`Database connected successfully (schema: …)`).
+
+### One-time setup (schemas)
+
+On Aurora DSQL the bot's role can't create schemas, so an admin creates them once (AWS console → Aurora DSQL → the cluster → Query editor, connected as `admin`):
+
+```sql
+CREATE SCHEMA app_staging;
+GRANT USAGE, CREATE ON SCHEMA app_staging TO "BradBotUser";
+CREATE SCHEMA app_backup;
+GRANT USAGE, CREATE ON SCHEMA app_backup TO "BradBotUser";
+```
+
+If one is missing, the deploy fails early and prints exactly these statements. (DSQL allows 10 schemas per database; this uses 3.)
+
+### Schema tools
+
+`scripts/schema_tools.py` does the copying and comparing. Run it on the server from `/home/ubuntu/bradbot` with the venv active and `.env` loaded (`set -a; source .env; set +a`). Every command that writes needs `--yes`, and `--dry-run` previews.
+
+```bash
+python scripts/schema_tools.py diff app_staging app --data --show-rows 3   # read-only
+python scripts/schema_tools.py inspect app                                # read-only
+python scripts/schema_tools.py copy app app_staging --yes                 # refresh staging (never writes to app)
+python scripts/schema_tools.py carry-over --dry-run                       # what a carry-over would change
+python scripts/schema_tools.py restore --yes                              # make app match app_backup again
+```
+
+Exit codes: `0` ok, `1` differences found (`diff`), `2` refused by a safety check, `3` carry-over skipped, `4` carry-over failed and `app` was restored, `5` the restore failed too.
 
 ## 3. Syncing Commands
 
@@ -89,6 +133,8 @@ When you change slash commands, run `/admin ops sync` (global or guild scope) or
 | Slash commands missing | `/admin ops sync` or `:resync`. Remember Discord caches global commands for up to an hour. |
 | “Unknown interaction” errors | Ensure interactions are deferred/responded to within 3 seconds; look for blockers in logs. |
 | Database auth failures | Confirm `DB_HOST`, `DB_USER`, and IAM auth vs password (`USE_IAM_AUTH`). |
+| Bot sees the wrong data after a branch test | Check `cat .env.schema` on the server; deploy `main` to get back to `app`. |
+| Carry-over skipped or failed | See the run summary and annotations; `app` is unchanged or restored. Compare with `schema_tools.py diff app_staging app --data`. |
 | Voice/TTS issues | Ensure `ffmpeg` is installed and the `BRADBOT_TTS_PROVIDER`/voice defaults are set. |
 
 ## 6. Background Tasks

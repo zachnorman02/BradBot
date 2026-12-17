@@ -44,6 +44,6 @@ Use `/admin ops sync` or the owner-only `:resync` text command whenever you chan
 - Optional: Store frequently-changing secrets in AWS Secrets Manager (`SECRETS_MANAGER_ID=BradBot/creds`) - the bot will automatically fetch and merge them at startup.
 - Database uses IAM authentication for enhanced security. Lightsail requires IAM user credentials (access keys) since it doesn't support IAM roles.
 - Polls, reminders, boosters, and conditional roles rely on background tasks in `core/tasks.py`. Restarting the bot will respawn tasks automatically.
-- `.github/workflows/deploy.yml` auto-deploys `main` on every push. To test another branch against the real prod bot first, run it manually via GitHub → Actions → Deploy to Lightsail → Run workflow, picking the branch from the dropdown (see `docs/deployment.md`).
+- `.github/workflows/deploy.yml` auto-deploys `main` on every push. Manually running it on another branch deploys that branch onto a staging copy of the database (`app_staging`), and deploying `main` afterwards can carry that data back into production (see `docs/deployment.md`).
 
 See the docs directory for full instructions, troubleshooting tips, and command-by-command breakdowns.
