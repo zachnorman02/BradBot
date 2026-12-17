@@ -32,6 +32,11 @@ def _split_url_trailing_punctuation(url: str) -> tuple[str, str]:
     return normalized, url[len(normalized):]
 
 
+def _is_inside_spoiler(content: str, index: int) -> bool:
+    """True if position `index` in `content` falls between Discord "||" spoiler markers."""
+    return content.count('||', 0, index) % 2 == 1
+
+
 def _should_skip_link_replacement(url: str) -> bool:
     """Skip URLs that should remain untouched by link replacement."""
     return bool(REDDIT_PROFILE_URL_RE.match(url))
@@ -253,8 +258,10 @@ async def process_message_links(message: discord.Message) -> dict | None:
     updated_urls = url_pattern.findall(new_content)
     
     # Check first URL for EmbedEZ compatibility
+    embedez_spoilered = False
     if updated_urls:
         first_url = updated_urls[0]
+        embedez_spoilered = _is_inside_spoiler(new_content, new_content.find(first_url))
         for site in EMBEDEZ_SITES:
             if site.lower() in get_site_name(first_url).lower():
                 embedez_url = await get_embedez_link(first_url)
@@ -296,7 +303,12 @@ async def process_message_links(message: discord.Message) -> dict | None:
     if content_changed:
         new_content = f'{message.author.mention}: {new_content}'
         if embedez_url:
-            new_content += f"\n-# [EmbedEZ]({embedez_url})"
+            # The EmbedEZ embed shows the same content, so keep it spoilered
+            # when the source link was.
+            embedez_link = f"[EmbedEZ]({embedez_url})"
+            if embedez_spoilered:
+                embedez_link = f"||{embedez_link}||"
+            new_content += f"\n-# {embedez_link}"
 
     return {
         'content_changed': content_changed,

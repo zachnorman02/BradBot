@@ -90,3 +90,28 @@ def test_spoilered_amp_link_keeps_closing_marker_outside_url():
     fixed = asyncio.run(fix_amp_links("||https://www.google.com/amp/s/example.com/story||"))
 
     assert fixed == "||https://example.com/story||"
+
+
+def _run_with_fake_embedez(monkeypatch, content: str):
+    import core.message_processing as mp
+
+    async def fake_embedez(url):
+        return "https://embedez.example/embed"
+
+    monkeypatch.setattr(mp, "get_embedez_link", fake_embedez)
+    return _run_process(content)
+
+
+def test_embedez_line_is_spoilered_when_source_link_is(monkeypatch):
+    result = _run_with_fake_embedez(monkeypatch, "||https://weibo.com/123/abc||")
+
+    assert result is not None
+    assert result["embedez_url"] == "https://embedez.example/embed"
+    assert result["new_content"].endswith("\n-# ||[EmbedEZ](https://embedez.example/embed)||")
+
+
+def test_embedez_line_is_not_spoilered_for_plain_link(monkeypatch):
+    result = _run_with_fake_embedez(monkeypatch, "https://weibo.com/123/abc")
+
+    assert result is not None
+    assert result["new_content"].endswith("\n-# [EmbedEZ](https://embedez.example/embed)")
