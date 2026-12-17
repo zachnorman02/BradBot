@@ -305,7 +305,11 @@ async def on_message(message):
     if message.author.bot:
         # Global audit: log bot-authored messages with channel-aware context.
         if bot.user and message.author.id == bot.user.id:
-            is_dm_channel = isinstance(message.channel, (discord.DMChannel, discord.GroupChannel))
+            # Ephemeral interaction replies arrive without a guild_id, so
+            # discord.py files them under a placeholder DM channel -- they
+            # are not DMs, so log them separately.
+            is_ephemeral = message.flags.ephemeral
+            is_dm_channel = not is_ephemeral and isinstance(message.channel, (discord.DMChannel, discord.GroupChannel))
             dm_channel = message.channel
             recipient = getattr(dm_channel, "recipient", None)
             recipient_label = None
@@ -368,7 +372,8 @@ async def on_message(message):
                 )
             else:
                 logger.info(
-                    "Bot guild message: message_id=%s guild_id=%s channel_id=%s channel_type=%s "
+                    ("Bot ephemeral reply" if is_ephemeral else "Bot guild message") +
+                    ": message_id=%s guild_id=%s channel_id=%s channel_type=%s "
                     "type=%s flags=%s content=%r embeds=%s attachments=%s components=%s "
                     "interaction_name=%s interaction_user_id=%s reference_id=%s",
                     message.id,
