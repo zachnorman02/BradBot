@@ -1616,6 +1616,79 @@ class Migration042(Migration):
             print(f"   ✅ Dropped app.{table}")
 
 
+class Migration043(Migration):
+    """Reconcile schema drift between the migrations and database.py.
+
+    database.py (on main too) reads and writes columns that no migration
+    ever creates -- production got them out-of-band, so only a freshly
+    migrated database (local dev, a new deployment) breaks:
+
+      - persistent_panels: metadata, updated_at   (panels never re-register)
+      - member_activity:   last_message_at        (activity tracking fails)
+      - alarms: the code uses creator_id/tts/tone/alternate/repeat/
+        interval_seconds/fire_at/fired, but migration 001 created
+        user_id/alarm_time (both NOT NULL), so no alarm can be saved.
+
+    Every step checks the live schema first, so on a database that already
+    has these columns (production) this is a no-op. A legacy-shaped alarms
+    table is only rebuilt if it's empty; otherwise this fails instead of
+    discarding rows.
+    """
+
+    ALARM_COLUMNS = """
+        id TEXT PRIMARY KEY,
+        guild_id BIGINT NOT NULL,
+        creator_id BIGINT,
+        channel_id BIGINT,
+        message TEXT,
+        tts TEXT,
+        tone TEXT,
+        alternate TEXT,
+        repeat INTEGER,
+        interval_seconds INTEGER,
+        fire_at TEXT,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        fired BOOLEAN DEFAULT FALSE
+    """
+
+    def __init__(self):
+        super().__init__("043", "Reconcile alarms/persistent_panels/member_activity with database.py")
+
+    @staticmethod
+    def _add_column_if_missing(table: str, column: str, col_type: str):
+        if _column_exists(table, column):
+            return
+        print(f"   📋 Adding app.{table}.{column}...")
+        # No DEFAULT: some Aurora DSQL configs reject one in ALTER ADD COLUMN.
+        db.execute_query(f"ALTER TABLE app.{table} ADD COLUMN {column} {col_type}", fetch=False)
+
+    def up(self):
+        self._add_column_if_missing("persistent_panels", "metadata", "TEXT")
+        self._add_column_if_missing("persistent_panels", "updated_at", "TIMESTAMP")
+        self._add_column_if_missing("member_activity", "last_message_at", "TIMESTAMP")
+
+        if not _column_exists("alarms", "creator_id"):
+            # Legacy shape from migration 001 (or no table at all).
+            if _column_exists("alarms", "id"):
+                row_count = db.execute_query("SELECT COUNT(*) FROM app.alarms")[0][0]
+                if row_count:
+                    raise RuntimeError(
+                        f"app.alarms has the legacy schema and {row_count} row(s); "
+                        f"refusing to rebuild it. Migrate or clear those rows first."
+                    )
+                print("   📋 Rebuilding empty legacy app.alarms with the current schema...")
+                db.execute_query("DROP TABLE app.alarms", fetch=False)
+            db.execute_query(f"CREATE TABLE IF NOT EXISTS app.alarms ({self.ALARM_COLUMNS})", fetch=False)
+        else:
+            for column, col_type in [
+                ("tts", "TEXT"), ("tone", "TEXT"), ("alternate", "TEXT"),
+                ("repeat", "INTEGER"), ("interval_seconds", "INTEGER"),
+                ("fire_at", "TEXT"), ("fired", "BOOLEAN"),
+            ]:
+                self._add_column_if_missing("alarms", column, col_type)
+        print("   ✅ Schema reconciled")
+
+
 # List of all migrations in order
 MIGRATIONS = [
     Migration001(),
@@ -1665,6 +1738,7 @@ MIGRATIONS = [
     Migration040(),  # Add left_at to rules_agreement_log
     Migration041(),  # Add member_departure_roles and verify_sticky_roles tables
     Migration042(),  # Drop starboard_boards and starboard_posts (feature removed)
+    Migration043(),  # Reconcile alarms/persistent_panels/member_activity with database.py
 ]
 
 def get_applied_migrations():
