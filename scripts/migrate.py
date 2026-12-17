@@ -1629,6 +1629,10 @@ class Migration043(Migration):
         interval_seconds/fire_at/fired, but migration 001 created
         user_id/alarm_time (both NOT NULL), so no alarm can be saved.
 
+    Column types match production's alarms table (tts/tone/alternate
+    BOOLEAN, fire_at TIMESTAMP): the alarm worker tests them with `if tone:`,
+    so storing 'false' as TEXT would read back as truthy.
+
     Every step checks the live schema first, so on a database that already
     has these columns (production) this is a no-op. A legacy-shaped alarms
     table is only rebuilt if it's empty; otherwise this fails instead of
@@ -1641,12 +1645,12 @@ class Migration043(Migration):
         creator_id BIGINT,
         channel_id BIGINT,
         message TEXT,
-        tts TEXT,
-        tone TEXT,
-        alternate TEXT,
+        tts BOOLEAN,
+        tone BOOLEAN,
+        alternate BOOLEAN,
         repeat INTEGER,
         interval_seconds INTEGER,
-        fire_at TEXT,
+        fire_at TIMESTAMP,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         fired BOOLEAN DEFAULT FALSE
     """
@@ -1681,9 +1685,9 @@ class Migration043(Migration):
             db.execute_query(f"CREATE TABLE IF NOT EXISTS app.alarms ({self.ALARM_COLUMNS})", fetch=False)
         else:
             for column, col_type in [
-                ("tts", "TEXT"), ("tone", "TEXT"), ("alternate", "TEXT"),
+                ("tts", "BOOLEAN"), ("tone", "BOOLEAN"), ("alternate", "BOOLEAN"),
                 ("repeat", "INTEGER"), ("interval_seconds", "INTEGER"),
-                ("fire_at", "TEXT"), ("fired", "BOOLEAN"),
+                ("fire_at", "TIMESTAMP"), ("fired", "BOOLEAN"),
             ]:
                 self._add_column_if_missing("alarms", column, col_type)
         print("   ✅ Schema reconciled")
