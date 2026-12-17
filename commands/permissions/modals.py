@@ -312,7 +312,7 @@ class ScheduleRoleModal(discord.ui.Modal, title="Schedule Role Change"):
     )
     timezone_offset = discord.ui.Label(
         text="Timezone Offset (optional)",
-        description="Hours behind UTC, e.g. -5 for EST, -8 for PST. Defaults to 0 (UTC).",
+        description="Hours from UTC, e.g. -5 for EST, -8 for PST. Defaults to 0 (UTC).",
         component=discord.ui.TextInput(style=discord.TextStyle.short, required=False, max_length=4),
     )
 

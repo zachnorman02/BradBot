@@ -60,7 +60,7 @@ def create_discord_timestamp(
     Args:
         date: Date string in YYYY-MM-DD format (defaults to today)
         time: Time string in various formats (defaults to now)
-        timezone_offset: Hours behind UTC (e.g., -6 for CST)
+        timezone_offset: Hours from UTC (e.g., -6 for CST)
         
     Returns:
         Tuple of (unix_timestamp, input_datetime, utc_datetime) on success

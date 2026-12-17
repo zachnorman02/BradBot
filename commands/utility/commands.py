@@ -40,7 +40,7 @@ class UtilityGroup(app_commands.Group):
     @app_commands.describe(
         time="Duration (5m, 2h, 1d) OR date/time (2025-12-25, Dec 25 3pm, tomorrow 2pm)",
         message="What to remind you about",
-        timezone_offset="Hours behind UTC (e.g., -5 for EST, -8 for PST, default: 0)",
+        timezone_offset="Hours from UTC (e.g., -5 for EST, -8 for PST, default: 0)",
     )
     async def remind(self, interaction: discord.Interaction, time: str, message: str, timezone_offset: int = 0):
         """Set a reminder that will ping you after the specified duration or at a specific time."""
