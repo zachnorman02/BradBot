@@ -224,6 +224,21 @@ class Database:
                 self.release_connection(conn)
             self._warn_if_slow(start, query)
 
+    def grant_admin_access(self, schema: str = None) -> bool:
+        """GRANT ALL on every table in `schema` (default: DB_SCHEMA) to the
+        `admin` role. On Aurora DSQL admin isn't a superuser and nothing sets
+        default privileges, so a table the bot creates is invisible to admin
+        (e.g. in the AWS console query editor) until this runs. Called after
+        migrations, schema copies, and at startup. Returns False where there's
+        no admin role (plain local Postgres)."""
+        schema = schema or self.schema
+        if not self._SCHEMA_NAME_RE.match(schema):
+            raise ValueError(f"bad schema name {schema!r}")
+        if not self.execute_query("SELECT 1 FROM pg_roles WHERE rolname = 'admin'"):
+            return False
+        self.execute_query(f"GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA {schema} TO admin", fetch=False)
+        return True
+
     def _warn_if_slow(self, start: float, query: str) -> None:
         elapsed = time.monotonic() - start
         if elapsed > SLOW_QUERY_THRESHOLD_SECONDS:

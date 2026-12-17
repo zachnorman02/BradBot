@@ -253,6 +253,14 @@ def apply_migrations():
             "INSERT INTO app.schema_migrations (version, description) VALUES (%s, %s)",
             (migration.version, migration.description), fetch=False)
 
+    # Tables the bot creates are owned by it; admin (not a superuser on
+    # DSQL) needs an explicit grant to see them.
+    try:
+        if db.grant_admin_access():
+            print("🔑 Granted admin access to all tables")
+    except Exception as e:
+        print(f"   ⚠️ Could not grant admin access: {e}")
+
     if pending:
         print(f"✅ Applied {len(pending)} migration(s) successfully")
     else:

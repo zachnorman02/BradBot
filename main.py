@@ -191,13 +191,8 @@ async def on_ready():
         
         # Grant admin permissions on all tables
         try:
-            # Only where an admin role exists (Aurora DSQL); plain local
-            # Postgres has none, which used to log a warning every startup.
-            if db.execute_query("SELECT 1 FROM pg_roles WHERE rolname = 'admin'"):
-                db.execute_query("""
-                    GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA app TO admin
-                """, fetch=False)
-                logger.info("Granted admin privileges on all tables")
+            if db.grant_admin_access():
+                logger.info(f"Granted admin privileges on all tables in {db.schema}")
         except Exception as perm_error:
             logger.warning(f"Could not grant admin privileges: {perm_error}")
     except Exception as e:

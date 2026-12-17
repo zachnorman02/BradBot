@@ -520,6 +520,17 @@ def table_counts(conn, schema, tables):
     return out
 
 
+def grant_admin(conn, schema):
+    """Copied tables are owned by the bot's role; give admin access too
+    (see Database.grant_admin_access)."""
+    try:
+        if conn.query("SELECT 1 FROM pg_roles WHERE rolname = 'admin'"):
+            conn.ddl(sql.SQL("GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA {} TO admin").format(sql.Identifier(schema)))
+    except Exception as e:
+        conn.raw.rollback()
+        warn(f"couldn't grant admin access on {schema}: {e}")
+
+
 def require_schemas(conn, *schemas):
     """Fail early, with the fix, if a schema doesn't exist or isn't usable.
     (On DSQL the bot's role can't create schemas; an admin has to.)"""
@@ -574,6 +585,7 @@ def copy_schema(conn, source, target, indexes=True, dry_run=False):
                     warn(f"couldn't create index {name} on {target}.{t.name}: {e}")
         _wait_for_index_jobs(conn, jobs)
 
+    grant_admin(conn, target)
     after = table_counts(conn, target, tables)
     bad = {k: (counts[k], after[k]) for k in counts if counts[k] != after[k]}
     if bad:

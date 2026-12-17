@@ -158,3 +158,15 @@ def test_missing_schema_gives_the_fix(st):
     tools, conn = st
     with pytest.raises(tools.Refused, match='CREATE SCHEMA IF NOT EXISTS st_nope'):
         tools.copy_schema(conn, PROD, 'st_nope')
+
+
+def test_copy_grants_admin_access(st):
+    tools, conn = st
+    conn.query("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'admin') "
+               "THEN CREATE ROLE admin; END IF; END $$")
+    tools.copy_schema(conn, PROD, STAGING)
+    ungranted = conn.query(
+        "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+        f"WHERE n.nspname = '{STAGING}' AND c.relkind = 'r' "
+        "AND NOT has_table_privilege('admin', c.oid, 'SELECT,INSERT,UPDATE,DELETE')")
+    assert ungranted == []
