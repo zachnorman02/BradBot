@@ -271,6 +271,9 @@ CREATE TABLE app.role_rules (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     enabled BOOLEAN,
+    trigger_role_ids TEXT,
+    match_all BOOLEAN,
+    undo_when_unmatched BOOLEAN,
     PRIMARY KEY (id),
     UNIQUE (guild_id, rule_name)
 );

@@ -13,6 +13,7 @@ from utils.interaction_helpers import send_error, send_success, error_response
 from utils.role_permissions import check_role_hierarchy
 from utils.timestamp_helpers import create_discord_timestamp
 from utils.logger import logger
+from utils.role_rules import describe
 
 
 class ConditionalRoleConfigModal(discord.ui.Modal, title="Configure Conditional Role"):
@@ -54,51 +55,166 @@ class ConditionalRoleConfigModal(discord.ui.Modal, title="Configure Conditional 
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 
-class AutomationRuleModal(discord.ui.Modal, title="Configure Auto-Role Rule"):
-    roles_to_add = discord.ui.Label(
-        text="Roles To Add",
-        description="Added to a member as soon as they get the trigger role.",
-        component=discord.ui.RoleSelect(min_values=0, max_values=25, required=False),
-    )
-    roles_to_remove = discord.ui.Label(
-        text="Roles To Remove",
-        description="Removed from a member as soon as they get the trigger role.",
-        component=discord.ui.RoleSelect(min_values=0, max_values=25, required=False),
-    )
+OPTION_ALL = "match_all"
+OPTION_UNDO = "undo"
 
-    def __init__(self, trigger_role: discord.Role, existing: dict = None):
-        super().__init__()
-        self.trigger_role = trigger_role
-        self.title = f"Configure Rule: {trigger_role.name}"[:45]
-        if existing:
-            guild = trigger_role.guild
-            self.roles_to_add.component.default_values = [
-                r for rid in existing['roles_to_add'] if (r := guild.get_role(rid))
-            ]
-            self.roles_to_remove.component.default_values = [
-                r for rid in existing['roles_to_remove'] if (r := guild.get_role(rid))
-            ]
+
+def _role_label(guild: discord.Guild):
+    def name(rid):
+        role = guild.get_role(rid)
+        return f"**{role.name}**" if role else "**(deleted role)**"
+    return name
+
+
+def _role_mention(guild: discord.Guild):
+    def name(rid):
+        return f"<@&{rid}>" if guild.get_role(rid) else "(deleted role)"
+    return name
+
+
+class AutomationRuleModal(discord.ui.Modal, title="Auto-Role Rule"):
+    """Create or edit an auto-role rule. Submitting shows a plain-English
+    preview with Save / Edit / Cancel; nothing is written until Save.
+
+    `editing`: the rule being changed (its current behaviour is shown at
+    the top). `draft`: what to prefill, e.g. after Edit on the preview.
+    """
+
+    def __init__(self, guild: discord.Guild, editing: dict = None, draft: dict = None):
+        super().__init__(title="Edit Auto-Role Rule" if editing else "New Auto-Role Rule")
+        self.guild = guild
+        self.editing = editing
+        draft = draft or editing or {}
+
+        if editing:
+            self.add_item(discord.ui.TextDisplay(
+                f"**Right now:** {describe(editing, _role_label(guild))}"[:4000]))
+
+        def roles(ids):
+            return [r for rid in ids or [] if (r := guild.get_role(rid))]
+
+        self.triggers = discord.ui.Label(
+            text="Trigger Roles",
+            description="The rule applies to members with these roles (see Options for any vs. all).",
+            component=discord.ui.RoleSelect(min_values=1, max_values=25,
+                                            default_values=roles(draft.get('trigger_role_ids'))),
+        )
+        self.options = discord.ui.Label(
+            text="Options",
+            description="Optional. Leave empty for the usual behaviour.",
+            component=discord.ui.Select(min_values=0, max_values=2, required=False, options=[
+                discord.SelectOption(
+                    label="Require all trigger roles", value=OPTION_ALL,
+                    description="Instead of any one of them. No effect with a single trigger.",
+                    default=bool(draft.get('match_all'))),
+                discord.SelectOption(
+                    label="Take added roles away when this stops matching", value=OPTION_UNDO,
+                    description="Only for roles nothing else gives out: manual grants get removed too.",
+                    default=bool(draft.get('undo_when_unmatched'))),
+            ]),
+        )
+        self.roles_to_add = discord.ui.Label(
+            text="Roles To Add",
+            component=discord.ui.RoleSelect(min_values=0, max_values=25, required=False,
+                                            default_values=roles(draft.get('roles_to_add'))),
+        )
+        self.roles_to_remove = discord.ui.Label(
+            text="Roles To Remove",
+            description="If two rules disagree about a role, removing it wins.",
+            component=discord.ui.RoleSelect(min_values=0, max_values=25, required=False,
+                                            default_values=roles(draft.get('roles_to_remove'))),
+        )
+        for item in (self.triggers, self.options, self.roles_to_add, self.roles_to_remove):
+            self.add_item(item)
+
+    def draft(self) -> dict:
+        options = set(self.options.component.values)
+        return {
+            'trigger_role_ids': [r.id for r in self.triggers.component.values],
+            'roles_to_add': [r.id for r in self.roles_to_add.component.values],
+            'roles_to_remove': [r.id for r in self.roles_to_remove.component.values],
+            'match_all': OPTION_ALL in options,
+            'undo_when_unmatched': OPTION_UNDO in options,
+        }
 
     async def on_submit(self, interaction: discord.Interaction):
-        add_roles = list(self.roles_to_add.component.values)
-        remove_roles = list(self.roles_to_remove.component.values)
-
-        if not add_roles and not remove_roles:
-            await send_error(interaction, "Please select at least one role to add or remove.")
+        draft = self.draft()
+        problem = rule_draft_problem(draft, self.guild)
+        if problem:
+            await interaction.response.send_message(
+                f"❌ {problem}", view=RulePreviewView(self.guild, self.editing, draft, can_save=False),
+                ephemeral=True)
             return
+        await interaction.response.send_message(
+            rule_preview_text(self.guild, draft, self.editing),
+            view=RulePreviewView(self.guild, self.editing, draft),
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-        rule_name = generate_role_rule_name(self.trigger_role, add_roles, remove_roles)
-        db.add_role_rule(
-            interaction.guild.id, rule_name, self.trigger_role.id,
-            [r.id for r in add_roles], [r.id for r in remove_roles],
-        )
 
-        lines = [f"✅ Configured auto-role rule for {self.trigger_role.mention}"]
-        if add_roles:
-            lines.append(f"**Add:** {', '.join(r.mention for r in add_roles)}")
-        if remove_roles:
-            lines.append(f"**Remove:** {', '.join(r.mention for r in remove_roles)}")
-        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+def rule_draft_problem(draft: dict, guild: discord.Guild) -> str | None:
+    """Why a rule can't be saved as drafted, or None."""
+    triggers = set(draft['trigger_role_ids'])
+    add, remove = set(draft['roles_to_add']), set(draft['roles_to_remove'])
+    if not triggers:
+        return "Pick at least one trigger role."
+    if not add and not remove:
+        return "Pick at least one role to add or remove."
+    both = add & remove
+    if both:
+        return (f"{_role_mention(guild)(next(iter(both)))} is in both Add and Remove; "
+                "removing would always win, so pick one.")
+    if triggers & remove:
+        return (f"{_role_mention(guild)(next(iter(triggers & remove)))} is a trigger and is also removed, "
+                "so the rule would undo itself.")
+    return None
+
+
+def rule_preview_text(guild: discord.Guild, draft: dict, editing: dict = None) -> str:
+    lines = ["**This rule will:**", describe(draft, _role_mention(guild))]
+    if editing:
+        lines += ["", "**Replacing:**", describe(editing, _role_mention(guild))]
+    if draft['undo_when_unmatched'] and draft['roles_to_add']:
+        lines += ["", "-# Undo removes those roles even if someone handed them out manually."]
+    lines += ["", "-# Nothing is saved until you press Save."]
+    return "\n".join(lines)[:2000]
+
+
+class RulePreviewView(discord.ui.View):
+    def __init__(self, guild: discord.Guild, editing: dict, draft: dict, can_save: bool = True):
+        super().__init__(timeout=600)
+        self.guild, self.editing, self.draft = guild, editing, draft
+        if not can_save:
+            self.remove_item(self.save)
+
+    @discord.ui.button(label="Save", style=discord.ButtonStyle.success)
+    async def save(self, interaction: discord.Interaction, button: discord.ui.Button):
+        d = self.draft
+        triggers = [r for rid in d['trigger_role_ids'] if (r := self.guild.get_role(rid))]
+        add = [r for rid in d['roles_to_add'] if (r := self.guild.get_role(rid))]
+        remove = [r for rid in d['roles_to_remove'] if (r := self.guild.get_role(rid))]
+        result = db.save_role_rule(
+            self.guild.id, generate_role_rule_name(triggers, add, remove, d['match_all'], d['undo_when_unmatched']),
+            d['trigger_role_ids'], d['roles_to_add'], d['roles_to_remove'],
+            d['match_all'], d['undo_when_unmatched'],
+            replaces_rule_id=self.editing['id'] if self.editing else None)
+        verb = {"unchanged": "No changes; the rule already does this",
+                "reenabled": "Saved (switched back to an earlier version of this rule)",
+                "created": "Saved"}[result["action"]]
+        await interaction.response.edit_message(
+            content=f"✅ {verb}:\n{describe(d, _role_mention(self.guild))}\n"
+                    "-# Members are updated on their next role change and in the daily check; "
+                    "`/permissions automation apply_all` does everyone now.",
+            view=None, allowed_mentions=discord.AllowedMentions.none())
+        self.stop()
+
+    @discord.ui.button(label="Edit", style=discord.ButtonStyle.secondary)
+    async def edit(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(AutomationRuleModal(self.guild, self.editing, self.draft))
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(content="Cancelled; nothing was saved.", view=None)
+        self.stop()
 
 
 class DenyModal(discord.ui.Modal, title="Role Deny"):

@@ -93,19 +93,23 @@ def build_conditional_role_configs_embed(guild: discord.Guild) -> discord.Embed:
     return embed
 
 
-def generate_role_rule_name(trigger_role: discord.Role, add_roles: list[discord.Role], remove_roles: list[discord.Role]) -> str:
-    """Derive a role_rule's name from its trigger + add/remove roles, so the
-    name is just a display label and never has to be typed. This is also
-    the row's real identity (see database.add_role_rule) -- any change to
-    the roles produces a different name, which intentionally creates a new
-    row and retires the old one rather than editing it in place.
-    Truncated to fit the rule_name column (VARCHAR(100)).
+def generate_role_rule_name(trigger_roles, add_roles: list[discord.Role], remove_roles: list[discord.Role],
+                            match_all: bool = False, undo: bool = False) -> str:
+    """A short label for a rule, derived from its roles so nobody has to
+    name it: "lvl 1/lvl 3 -lvl 0" (any of), "verified&lvl 5 +Images" (all of),
+    "(undo)" when added roles are taken back. The rule's identity is its
+    id; this is only shown in lists. Truncated to the column's 100 chars.
     """
-    parts = [trigger_role.name]
+    if isinstance(trigger_roles, discord.Role) or hasattr(trigger_roles, 'name'):
+        trigger_roles = [trigger_roles]
+    joiner = "&" if match_all and len(trigger_roles) > 1 else "/"
+    parts = [joiner.join(r.name for r in trigger_roles)]
     if add_roles:
         parts.append("+" + ",".join(r.name for r in add_roles))
     if remove_roles:
         parts.append("-" + ",".join(r.name for r in remove_roles))
+    if undo and add_roles:
+        parts.append("(undo)")
     name = " ".join(parts)
     return name if len(name) <= 100 else name[:97] + "..."
 

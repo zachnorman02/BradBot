@@ -222,6 +222,20 @@ class Migration044(Migration):
         add_column("role_rules", "enabled", "BOOLEAN")
         run("UPDATE app.role_rules SET enabled = TRUE WHERE enabled IS NULL")
 
+        # role_rules with several trigger roles and two options. trigger_role_ids
+        # is backfilled from trigger_role_id, which is kept and always holds
+        # the first trigger, so code that only knows trigger_role_id still
+        # sees a valid rule. match_all: needs every trigger, not just one.
+        # undo_when_unmatched: added roles are taken back once the member no
+        # longer matches. Existing rules: one trigger, match any, no undo.
+        add_column("role_rules", "trigger_role_ids", "TEXT")
+        add_column("role_rules", "match_all", "BOOLEAN")
+        add_column("role_rules", "undo_when_unmatched", "BOOLEAN")
+        run("UPDATE app.role_rules SET trigger_role_ids = CAST(trigger_role_id AS TEXT) "
+            "WHERE trigger_role_ids IS NULL OR trigger_role_ids = ''")
+        run("UPDATE app.role_rules SET match_all = FALSE WHERE match_all IS NULL")
+        run("UPDATE app.role_rules SET undo_when_unmatched = FALSE WHERE undo_when_unmatched IS NULL")
+
         # Rules agreement persisted per user (with left_at for members who
         # left), departure role snapshots, and the sticky-role allow-list.
         create_table_from_baseline("rules_agreement_log")

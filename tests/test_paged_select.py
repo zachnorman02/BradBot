@@ -74,7 +74,8 @@ def test_every_page_fits_discord_limits():
 def test_rule_remove_view_handles_40_rules():
     from commands.permissions.automation_commands import rule_remove_view
     guild = types.SimpleNamespace(get_role=lambda rid: None)
-    rules = [{"rule_name": f"Rule {i}", "trigger_role_id": i} for i in range(40)]
+    rules = [{"id": i, "rule_name": f"Rule {i}", "trigger_role_id": i, "trigger_role_ids": [i],
+              "roles_to_add": [], "roles_to_remove": [1]} for i in range(40)]
     view = run_view(lambda: rule_remove_view(guild, rules))
     assert view.pages == 2 and len(view.options) == 40
 

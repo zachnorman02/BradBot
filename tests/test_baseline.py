@@ -116,7 +116,8 @@ def test_production_at_035_plus_044_equals_baseline(tools):
     assert _run('bl_new').returncode == 0
     diff = st.structure_diff(st.load_schema(conn, 'bl_prod'), st.load_schema(conn, 'bl_new'), 'prod+044', 'baseline')
     assert diff == []
-    assert conn.query("SELECT enabled FROM bl_prod.role_rules")[0][0] is True
+    assert conn.query("SELECT enabled, trigger_role_ids, match_all, undo_when_unmatched "
+                      "FROM bl_prod.role_rules")[0] == (True, '1', False, False)
     r = _run('bl_prod')
     assert r.returncode == 0 and 'up to date' in r.stdout
 

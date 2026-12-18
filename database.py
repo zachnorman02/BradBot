@@ -1753,130 +1753,143 @@ class Database:
     # ROLE RULES
     # ========================================================================
     
-    def add_role_rule(self, guild_id: int, rule_name: str, trigger_role_id: int, 
-                      roles_to_add: list[int] = None, roles_to_remove: list[int] = None):
+    _ROLE_RULE_COLUMNS = ("id, rule_name, trigger_role_id, roles_to_add, roles_to_remove, created_at, "
+                          "updated_at, enabled, trigger_role_ids, match_all, undo_when_unmatched")
+
+    @staticmethod
+    def role_rule_signature(trigger_role_ids, roles_to_add, roles_to_remove, match_all=False,
+                            undo_when_unmatched=False) -> tuple:
+        """What a rule does, normalized: two rules with the same signature
+        behave identically. "All" only means something with 2+ triggers, and
+        undo only with roles to add, so those are folded away otherwise."""
+        triggers = tuple(sorted(set(trigger_role_ids)))
+        add = tuple(sorted(set(roles_to_add or [])))
+        remove = tuple(sorted(set(roles_to_remove or [])))
+        return (triggers, bool(match_all) and len(triggers) > 1, add, remove,
+                bool(undo_when_unmatched) and bool(add))
+
+    def save_role_rule(self, guild_id: int, rule_name: str, trigger_role_ids: list[int],
+                       roles_to_add: list[int] = None, roles_to_remove: list[int] = None,
+                       match_all: bool = False, undo_when_unmatched: bool = False,
+                       replaces_rule_id: int = None) -> dict:
+        """Create a rule, or edit one (replaces_rule_id).
+
+        Editing never changes a row in place: the old row is disabled and the
+        new combination becomes a row of its own. If that exact combination
+        already exists (say, an earlier version of this rule), it's
+        re-enabled instead of duplicated, so switching back is lossless.
+
+        Returns {"action": "unchanged" | "reenabled" | "created", "id": ...}.
         """
-        Add or update a role rule.
-        
-        Args:
-            guild_id: Guild ID
-            rule_name: Name for this rule (e.g., "verified_roles")
-            trigger_role_id: Role ID that triggers this rule when added
-            roles_to_add: List of role IDs to add when triggered
-            roles_to_remove: List of role IDs to remove when triggered
-        """
-        roles_to_add = roles_to_add or []
-        roles_to_remove = roles_to_remove or []
+        sig = self.role_rule_signature(trigger_role_ids, roles_to_add, roles_to_remove,
+                                       match_all, undo_when_unmatched)
+        triggers, match_all, add, remove, undo = sig
+        if not triggers:
+            raise ValueError("a rule needs at least one trigger role")
 
-        # Convert lists to comma-separated strings
-        add_str = ','.join(str(rid) for rid in roles_to_add) if roles_to_add else ''
-        remove_str = ','.join(str(rid) for rid in roles_to_remove) if roles_to_remove else ''
+        rules = self.get_role_rules(guild_id, enabled_only=False)
+        same = next((r for r in rules if self.role_rule_signature(
+            r['trigger_role_ids'], r['roles_to_add'], r['roles_to_remove'],
+            r['match_all'], r['undo_when_unmatched']) == sig), None)
 
-        # Generate ID from MAX + 1
-        max_id_query = "SELECT COALESCE(MAX(id), 0) FROM app.role_rules"
-        max_id_result = self.execute_query(max_id_query)
-        new_id = (max_id_result[0][0] if max_id_result else 0) + 1
+        if same and same['enabled'] and same['id'] == replaces_rule_id:
+            return {"action": "unchanged", "id": same['id']}
 
-        # rule_name is derived from the trigger + add/remove roles (see
-        # commands/permissions/helpers.generate_role_rule_name), so any
-        # change to those roles produces a different name rather than an
-        # in-place edit of the same row. If this exact combo has been seen
-        # before for this guild (including a previously-disabled row),
-        # reuse/reenable that row. Otherwise, this is a new combo for this
-        # trigger: retire whichever row is currently active for that
-        # trigger before inserting the new one, so only one variant per
-        # trigger role is ever enabled at a time.
-        existing = self.execute_query(
-            "SELECT id FROM app.role_rules WHERE guild_id = %s AND rule_name = %s",
-            (guild_id, rule_name),
-        )
-        if existing:
+        if same:
+            self.execute_query(
+                "UPDATE app.role_rules SET enabled = TRUE, updated_at = CURRENT_TIMESTAMP "
+                "WHERE guild_id = %s AND id = %s",
+                (guild_id, same['id']), fetch=False)
+            result = {"action": "reenabled", "id": same['id']}
+        else:
+            max_id = self.execute_query("SELECT COALESCE(MAX(id), 0) FROM app.role_rules")
+            new_id = (max_id[0][0] if max_id else 0) + 1
+            # rule_name is a display label but must be unique per guild; a
+            # truncated or otherwise clashing label gets the id appended.
+            name = rule_name[:100]
+            if any(r['rule_name'] == name for r in rules):
+                suffix = f" #{new_id}"
+                name = name[:100 - len(suffix)] + suffix
             self.execute_query(
                 """
-                UPDATE app.role_rules
-                SET trigger_role_id = %s, roles_to_add = %s, roles_to_remove = %s,
-                    enabled = TRUE, updated_at = CURRENT_TIMESTAMP
-                WHERE guild_id = %s AND rule_name = %s
+                INSERT INTO app.role_rules
+                    (id, guild_id, rule_name, trigger_role_id, trigger_role_ids, roles_to_add, roles_to_remove,
+                     match_all, undo_when_unmatched, enabled, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, CURRENT_TIMESTAMP)
                 """,
-                (trigger_role_id, add_str, remove_str, guild_id, rule_name),
-                fetch=False,
-            )
-            return
+                (new_id, guild_id, name, triggers[0], ','.join(map(str, triggers)),
+                 ','.join(map(str, add)), ','.join(map(str, remove)), match_all, undo),
+                fetch=False)
+            result = {"action": "created", "id": new_id}
 
+        if replaces_rule_id and replaces_rule_id != result["id"]:
+            self.disable_role_rule(guild_id, replaces_rule_id)
+        return result
+
+    def add_role_rule(self, guild_id: int, rule_name: str, trigger_role_id: int,
+                      roles_to_add: list[int] = None, roles_to_remove: list[int] = None):
+        """Older single-trigger API (scripts/migrate_role_rules.py): replaces
+        the active one-trigger rule for this role, if there is one."""
+        current = next((r for r in self.get_role_rules(guild_id)
+                        if r['trigger_role_ids'] == [trigger_role_id]), None)
+        return self.save_role_rule(guild_id, rule_name, [trigger_role_id], roles_to_add, roles_to_remove,
+                                   replaces_rule_id=current['id'] if current else None)
+
+    def disable_role_rule(self, guild_id: int, rule_id: int):
         self.execute_query(
             "UPDATE app.role_rules SET enabled = FALSE, updated_at = CURRENT_TIMESTAMP "
-            "WHERE guild_id = %s AND trigger_role_id = %s AND enabled = TRUE",
-            (guild_id, trigger_role_id),
-            fetch=False,
-        )
-        self.execute_query(
-            """
-            INSERT INTO app.role_rules
-                (id, guild_id, rule_name, trigger_role_id, roles_to_add, roles_to_remove, enabled, updated_at)
-            VALUES (%s, %s, %s, %s, %s, %s, TRUE, CURRENT_TIMESTAMP)
-            """,
-            (new_id, guild_id, rule_name, trigger_role_id, add_str, remove_str),
-            fetch=False,
-        )
-    
+            "WHERE guild_id = %s AND id = %s",
+            (guild_id, rule_id), fetch=False)
+
     def remove_role_rule(self, guild_id: int, rule_name: str):
         """Remove a role rule by name."""
         query = "DELETE FROM app.role_rules WHERE guild_id = %s AND rule_name = %s"
         self.execute_query(query, (guild_id, rule_name), fetch=False)
-    
-    def get_role_rules(self, guild_id: int, enabled_only: bool = True):
-        """Get role rules for a guild. By default, only the currently-active
-        (enabled) variant per trigger role -- disabled rows are past combos
-        kept around so configure can silently reenable them later."""
-        query = """
-        SELECT id, rule_name, trigger_role_id, roles_to_add, roles_to_remove, created_at, updated_at, enabled
-        FROM app.role_rules
-        WHERE guild_id = %s
-        """ + (" AND enabled = TRUE" if enabled_only else "") + """
-        ORDER BY rule_name
-        """
-        results = self.execute_query(query, (guild_id,))
 
-        if results:
-            return [self._row_to_role_rule(row) for row in results]
-        return []
+    def remove_role_rule_by_id(self, guild_id: int, rule_id: int):
+        self.execute_query("DELETE FROM app.role_rules WHERE guild_id = %s AND id = %s",
+                           (guild_id, rule_id), fetch=False)
+
+    def get_role_rules(self, guild_id: int, enabled_only: bool = True):
+        """Get role rules for a guild. By default only enabled ones; disabled
+        rows are earlier versions kept so saving one again re-enables it."""
+        query = f"SELECT {self._ROLE_RULE_COLUMNS} FROM app.role_rules WHERE guild_id = %s" \
+            + (" AND enabled = TRUE" if enabled_only else "") + " ORDER BY rule_name"
+        results = self.execute_query(query, (guild_id,))
+        return [self._row_to_role_rule(row) for row in results] if results else []
 
     def get_role_rule(self, guild_id: int, rule_name: str):
-        """Get a specific role rule by its (derived) name, regardless of enabled state."""
-        query = """
-        SELECT id, rule_name, trigger_role_id, roles_to_add, roles_to_remove, created_at, updated_at, enabled
-        FROM app.role_rules
-        WHERE guild_id = %s AND rule_name = %s
-        """
-        result = self.execute_query(query, (guild_id, rule_name))
+        """A rule by its label, enabled or not (scripts/migrate_role_rules.py)."""
+        result = self.execute_query(
+            f"SELECT {self._ROLE_RULE_COLUMNS} FROM app.role_rules WHERE guild_id = %s AND rule_name = %s",
+            (guild_id, rule_name))
         return self._row_to_role_rule(result[0]) if result else None
 
-    def get_active_role_rule_for_trigger(self, guild_id: int, trigger_role_id: int):
-        """Get the currently-enabled rule for a trigger role, if any -- used
-        to prefill the configure modal with what's already set up."""
-        query = """
-        SELECT id, rule_name, trigger_role_id, roles_to_add, roles_to_remove, created_at, updated_at, enabled
-        FROM app.role_rules
-        WHERE guild_id = %s AND trigger_role_id = %s AND enabled = TRUE
-        """
-        result = self.execute_query(query, (guild_id, trigger_role_id))
+    def get_role_rule_by_id(self, guild_id: int, rule_id: int):
+        result = self.execute_query(
+            f"SELECT {self._ROLE_RULE_COLUMNS} FROM app.role_rules WHERE guild_id = %s AND id = %s",
+            (guild_id, rule_id))
         return self._row_to_role_rule(result[0]) if result else None
 
     @staticmethod
-    def _row_to_role_rule(row):
-        add_str = row[3] or ''
-        remove_str = row[4] or ''
-        add_ids = [int(rid) for rid in add_str.split(',') if rid] if add_str else []
-        remove_ids = [int(rid) for rid in remove_str.split(',') if rid] if remove_str else []
+    def _id_list(text):
+        return [int(x) for x in (text or '').split(',') if x.strip()]
+
+    @classmethod
+    def _row_to_role_rule(cls, row):
+        triggers = cls._id_list(row[8] if len(row) > 8 else None) or [row[2]]
         return {
             'id': row[0],
             'rule_name': row[1],
-            'trigger_role_id': row[2],
-            'roles_to_add': add_ids,
-            'roles_to_remove': remove_ids,
+            'trigger_role_id': triggers[0],
+            'trigger_role_ids': triggers,
+            'roles_to_add': cls._id_list(row[3]),
+            'roles_to_remove': cls._id_list(row[4]),
             'created_at': row[5],
             'updated_at': row[6],
-            'enabled': row[7] if len(row) > 7 else True,
+            'enabled': row[7] if len(row) > 7 and row[7] is not None else True,
+            'match_all': bool(row[9]) if len(row) > 9 else False,
+            'undo_when_unmatched': bool(row[10]) if len(row) > 10 else False,
         }
 
     # ========================================================================

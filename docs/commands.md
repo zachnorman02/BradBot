@@ -26,7 +26,7 @@ Four subgroups plus a top-level `mute`:
 - **channel** — `access` (allow/deny one user), `restriction_set` / `restriction_remove` / `restriction_list` / `restriction_apply` (standing role-based rules), `visibility` (see what a user or role can/can't see).
 - **role** — `set` (add/remove one role), `temp` (timed role grant, auto-removed), `schedule` / `schedule_list` / `schedule_delete` (queue a future role change).
 - **conditional** — `configure` / `remove_config` / `list` / `list_eligible` / `set_eligibility` / `check` / `set_override` / `list_overrides` / `assign` / `bulk_check` — role grants gated on eligibility, with blocking/deferral overrides.
-- **automation** — `configure` / `remove` / `list` / `check_all` (read-only report) / `apply_all` (apply every rule to every member; dry run by default) — trigger-role automation rules. If several rules disagree about a role, removal wins.
+- **automation** — `configure` / `remove` / `list` / `check_all` (read-only report) / `apply_all` (apply every rule to every member; dry run by default) — auto-role rules: when a member has any (or all) of a rule's trigger roles, add/remove roles, optionally taking added roles back once they no longer match. `configure` previews the rule in plain English before saving. If several rules disagree about a role, removal wins.
 - **deny** — `add` / `remove` / `check` / `list` / `log_set` / `log_test` / `log_clear` — permanently block a user from ever receiving a specific role.
 - **mute** — create/configure a server-wide mute role.
 

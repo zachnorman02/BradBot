@@ -10,29 +10,56 @@ from discord import app_commands
 from commands.common import GuildOnlyGroup
 from commands.permissions.modals import AutomationRuleModal
 from database import db
-from utils.role_rules import group_rules_by_effect, plan_role_changes
+from utils.role_rules import describe, describe_rule, group_rules_by_effect, plan_role_changes, triggers_of
 from utils.embeds import build_line_report
 from utils.paged_select import PagedSelectView
 from utils.interaction_helpers import send_error
 
 
+def _plain(guild: discord.Guild):
+    def name(rid):
+        role = guild.get_role(rid)
+        return role.name if role else "(deleted role)"
+    return name
+
+
+def _rule_option(guild: discord.Guild, rule: dict) -> discord.SelectOption:
+    return discord.SelectOption(label=rule['rule_name'][:100], value=str(rule['id']),
+                                description=describe(rule, _plain(guild))[:100])
+
+
 def rule_remove_view(guild: discord.Guild, rules: list[dict]) -> PagedSelectView:
     """Paged dropdown of a guild's active auto-role rules; picking one
     deletes it immediately -- nothing to type, just one thing to pick."""
-    options = []
-    for rule in rules:
-        trigger = guild.get_role(rule['trigger_role_id'])
-        options.append(discord.SelectOption(
-            label=rule['rule_name'][:100],
-            value=rule['rule_name'][:100],
-            description=f"Trigger: {trigger.name if trigger else 'deleted role'}"[:100],
-        ))
+    async def on_pick(interaction: discord.Interaction, value: str):
+        rule = db.get_role_rule_by_id(interaction.guild.id, int(value))
+        db.remove_role_rule_by_id(interaction.guild.id, int(value))
+        label = rule['rule_name'] if rule else value
+        await interaction.response.edit_message(content=f"🗑️ Removed role rule `{label}`", view=None)
 
-    async def on_pick(interaction: discord.Interaction, rule_name: str):
-        db.remove_role_rule(interaction.guild.id, rule_name)
-        await interaction.response.edit_message(content=f"🗑️ Removed role rule `{rule_name}`", view=None)
+    return PagedSelectView([_rule_option(guild, r) for r in rules], on_pick, "Select a rule to delete...")
 
-    return PagedSelectView(options, on_pick, "Select a rule to delete...")
+
+NEW_RULE = "new"
+
+
+def rule_configure_view(guild: discord.Guild, rules: list[dict], new_draft: dict = None) -> PagedSelectView:
+    """"New rule" plus the existing rules; picking one opens the form."""
+    options = [discord.SelectOption(label="➕ New rule", value=NEW_RULE, description="Start an empty rule")]
+    options += [_rule_option(guild, r) for r in rules]
+
+    async def on_pick(interaction: discord.Interaction, value: str):
+        if value == NEW_RULE:
+            await interaction.response.send_modal(AutomationRuleModal(interaction.guild, draft=new_draft))
+            return
+        rule = db.get_role_rule_by_id(interaction.guild.id, int(value))
+        if not rule or not rule['enabled']:
+            await interaction.response.edit_message(content="That rule was changed or removed meanwhile; "
+                                                    "run the command again.", view=None)
+            return
+        await interaction.response.send_modal(AutomationRuleModal(interaction.guild, editing=rule))
+
+    return PagedSelectView(options, on_pick, "Pick a rule to edit, or start a new one...")
 
 
 def build_compliance_embeds(issues: list[str], checked: int,
@@ -70,14 +97,30 @@ class PermissionsAutomationGroup(GuildOnlyGroup):
     def __init__(self):
         super().__init__(name="automation", description="Automatic role assignment rules")
 
-    @app_commands.command(name="configure", description="Create or update an auto-role rule")
+    @app_commands.command(name="configure", description="Create or edit an auto-role rule")
     @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(trigger_role="Role that triggers this rule when added to a member")
-    async def configure(self, interaction: discord.Interaction, trigger_role: discord.Role):
+    @app_commands.describe(trigger_role="Optional: jump to the rule for this role (or start one with it)")
+    async def configure(self, interaction: discord.Interaction, trigger_role: discord.Role = None):
         if not db.connection_pool:
             db.init_pool()
-        existing = db.get_active_role_rule_for_trigger(interaction.guild.id, trigger_role.id)
-        await interaction.response.send_modal(AutomationRuleModal(trigger_role=trigger_role, existing=existing))
+        guild = interaction.guild
+        rules = db.get_role_rules(guild.id)
+        if trigger_role:
+            rules = [r for r in rules if trigger_role.id in triggers_of(r)]
+            new_draft = {'trigger_role_ids': [trigger_role.id]}
+            if len(rules) == 1:
+                await interaction.response.send_modal(AutomationRuleModal(guild, editing=rules[0]))
+                return
+        else:
+            new_draft = None
+        if not rules:
+            await interaction.response.send_modal(AutomationRuleModal(guild, draft=new_draft))
+            return
+        about = f" using {trigger_role.mention}" if trigger_role else ""
+        await interaction.response.send_message(
+            f"Pick a rule{about} to edit, or start a new one:",
+            view=rule_configure_view(guild, rules, new_draft), ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none())
 
     @app_commands.command(name="remove", description="Delete an auto-role rule")
     @app_commands.default_permissions(administrator=True)
@@ -103,21 +146,16 @@ class PermissionsAutomationGroup(GuildOnlyGroup):
             role = interaction.guild.get_role(rid)
             return role.mention if role else f"<@&{rid}> (deleted)"
 
-        # Rules with the same effect are shown together; they're still
-        # separate rules (one trigger each) for configure/remove.
+        # Rules with the same effect are shown together (as "any of" their
+        # triggers); they're still separate rules for configure/remove.
         blocks = []
         for group in group_rules_by_effect(rules):
             if len(group["names"]) == 1:
                 title = f"📌 **{group['names'][0]}**"
-                when = f"Trigger: {mention(group['triggers'][0])}"
             else:
                 title = f"📌 **{len(group['names'])} rules** ({', '.join(group['names'])})"
-                when = "When a member has any of: " + ", ".join(mention(r) for r in group["triggers"])
-            parts = [title, when]
-            if group["add"]:
-                parts.append("Add: " + ", ".join(mention(r) for r in group["add"]))
-            if group["remove"]:
-                parts.append("Remove: " + ", ".join(mention(r) for r in group["remove"]))
+            parts = [title, describe_rule(group["triggers"], group["add"], group["remove"],
+                                          group["match_all"], group["undo"], mention)]
             blocks.append("\n".join(parts) + "\n")
         for embed in build_line_report(blocks, title="⚙️ Automatic Role Assignment Rules", heading="Rules",
                                        footer="When rules disagree about a role, removal wins.",
