@@ -2,6 +2,8 @@
 remove other roles. Replaces admin_commands.py's `autorole` (5-way action
 dispatch) with plain subcommands; the free-text role lists move into
 AutomationRuleModal."""
+import asyncio
+
 import discord
 from discord import app_commands, ui
 
@@ -47,15 +49,17 @@ _FIELDS_PER_EMBED = 5
 _MAX_EMBEDS = 5
 
 
-def build_compliance_embeds(issues: list[str], checked: int) -> list[discord.Embed]:
-    """Compliance report as one or more embeds that never exceed Discord's
-    limits, however many issues there are (beyond the cap it says how many
-    more there were)."""
-    title = "🔍 Role Rule Compliance Check"
-    footer = f"{checked} member(s) checked. Read-only: issues are not fixed automatically."
+def build_compliance_embeds(issues: list[str], checked: int,
+                            title: str = "🔍 Role Rule Compliance Check",
+                            footer: str = None, heading: str = "⚠️ Issues Found",
+                            all_clear: str = "No compliance issues found!") -> list[discord.Embed]:
+    """A report as one or more embeds that never exceed Discord's limits,
+    however many lines there are (beyond the cap it says how many more
+    there were)."""
+    footer = footer or f"{checked} member(s) checked. Read-only: issues are not fixed automatically."
     if not issues:
         embed = discord.Embed(title=title, color=discord.Color.blue())
-        embed.add_field(name="✅ All Clear", value="No compliance issues found!", inline=False)
+        embed.add_field(name="✅ All Clear", value=all_clear, inline=False)
         embed.set_footer(text=footer)
         return [embed]
 
@@ -78,13 +82,33 @@ def build_compliance_embeds(issues: list[str], checked: int) -> list[discord.Emb
     for i in range(0, len(shown), _FIELDS_PER_EMBED):
         embed = discord.Embed(title=title if not embeds else f"{title} (cont.)", color=discord.Color.orange())
         for j, chunk in enumerate(shown[i:i + _FIELDS_PER_EMBED]):
-            name = f"⚠️ Issues Found ({len(issues)})" if i + j == 0 else "\u200b"
+            name = f"{heading} ({len(issues)})" if i + j == 0 else "\u200b"
             embed.add_field(name=name, value=chunk, inline=False)
         embeds.append(embed)
     if hidden_lines:
         embeds[-1].add_field(name="...", value=f"and {hidden_lines} more", inline=False)
     embeds[-1].set_footer(text=footer)
     return embeds
+
+
+def collect_rule_changes(guild: discord.Guild, rules: list):
+    """(report lines, members checked, [(member, plan)] needing changes)."""
+    lines, pending, checked = [], [], 0
+    for member in guild.members:
+        if member.bot:
+            continue
+        checked += 1
+        plan = plan_role_changes(rules, {r.id for r in member.roles})
+        if plan.empty:
+            continue
+        pending.append((member, plan))
+        for rid in sorted(plan.to_add):
+            if guild.get_role(rid):
+                lines.append(f"{member.mention} missing <@&{rid}> (rule: {plan.reason[rid]})")
+        for rid in sorted(plan.to_remove):
+            if guild.get_role(rid):
+                lines.append(f"{member.mention} still has <@&{rid}> (rule: {plan.reason[rid]})")
+    return lines, checked, pending
 
 
 class PermissionsAutomationGroup(GuildOnlyGroup):
@@ -156,19 +180,41 @@ class PermissionsAutomationGroup(GuildOnlyGroup):
         # Same plan the rule engine applies (removals win over additions), so
         # this reports exactly what the bot would change -- e.g. no "missing
         # lvl 0" for members whose level rule removes it.
-        issues = []
-        checked = 0
-        for member in interaction.guild.members:
-            if member.bot:
-                continue
-            checked += 1
-            plan = plan_role_changes(rules, {r.id for r in member.roles})
-            for rid in sorted(plan.to_add):
-                if interaction.guild.get_role(rid):
-                    issues.append(f"{member.mention} missing <@&{rid}> (rule: {plan.reason[rid]})")
-            for rid in sorted(plan.to_remove):
-                if interaction.guild.get_role(rid):
-                    issues.append(f"{member.mention} still has <@&{rid}> (rule: {plan.reason[rid]})")
+        issues, checked, _ = collect_rule_changes(interaction.guild, rules)
 
         for embed in build_compliance_embeds(issues, checked):
+            await interaction.followup.send(embed=embed, ephemeral=True)
+
+    @app_commands.command(name="apply_all", description="Apply all auto-role rules to every member (dry run by default)")
+    @app_commands.default_permissions(administrator=True)
+    @app_commands.describe(dry_run="If True (default), only report what would change")
+    async def apply_all(self, interaction: discord.Interaction, dry_run: bool = True):
+        """Bring every member in line with the auto-role rules -- the same
+        plan the live handler and the nightly sweep use. Handy after the bot
+        was offline, or after adding/changing a rule."""
+        await interaction.response.defer(ephemeral=True)
+        rules = db.get_role_rules(interaction.guild.id)
+        if not rules:
+            await send_error(interaction, "No role rules configured.")
+            return
+
+        lines, checked, pending = collect_rule_changes(interaction.guild, rules)
+        changed, failed = 0, 0
+        if not dry_run:
+            from core.tasks import apply_role_rules  # local import: core.tasks imports command helpers
+            for member, _ in pending:
+                if await apply_role_rules(member, rules, context=f"Apply all by {interaction.user}"):
+                    changed += 1
+                else:
+                    failed += 1
+                await asyncio.sleep(0.5)  # pace role edits
+
+        if dry_run:
+            title, heading = "📋 DRY RUN: Apply Role Rules", "Would change"
+            footer = f"{checked} member(s) checked, {len(pending)} would change. Run with dry_run: False to apply."
+        else:
+            title, heading = "✅ Applied Role Rules", "Changed"
+            footer = f"{checked} member(s) checked, {changed} changed" + (f", {failed} failed (see bot log)" if failed else "") + "."
+        for embed in build_compliance_embeds(lines, checked, title=title, footer=footer, heading=heading,
+                                             all_clear="Every member already matches the rules."):
             await interaction.followup.send(embed=embed, ephemeral=True)

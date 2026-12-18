@@ -218,3 +218,67 @@ def test_daily_sweep_fixes_only_noncompliant_members(tasks):
     assert run(tasks._check_verified_roles_for_guild(g)) == 1
     assert missed.calls == [("remove", [LVL0])]
     assert all(m.calls == [] for m in ok) and bot.calls == []
+
+
+# --- /permissions automation apply_all ---------------------------------------------
+
+class FakeFollowup:
+    def __init__(self):
+        self.embeds = []
+
+    async def send(self, embed=None, ephemeral=None, **kw):
+        self.embeds.append(embed)
+
+
+class FakeResponse:
+    async def defer(self, **kw):
+        pass
+
+
+def _interaction(guild):
+    return types.SimpleNamespace(guild=guild, user="admin", response=FakeResponse(), followup=FakeFollowup())
+
+
+def _server(tasks):
+    for cls in (FakeMember,):
+        cls.mention = property(lambda self: f"<@{self.id}>")
+    g = FakeGuild()
+    ok = [FakeMember(g, i, [VERIFIED, LEVELS["lvl 5"]]) for i in range(5)]
+    missed = FakeMember(g, 99, [VERIFIED, LVL0, LEVELS["lvl 3"]])
+    newbie = FakeMember(g, 98, [VERIFIED, UNVERIFIED])
+    return g, ok, missed, newbie
+
+
+def _apply_all(tasks, monkeypatch, guild, dry_run):
+    import commands.permissions.automation_commands as ac
+    monkeypatch.setattr(ac.db, "get_role_rules", lambda gid, *a, **k: RULES)
+    async def nosleep(*a, **k):
+        return None
+    monkeypatch.setattr(ac.asyncio, "sleep", nosleep)
+    inter = _interaction(guild)
+    run(ac.PermissionsAutomationGroup().apply_all.callback(ac.PermissionsAutomationGroup(), inter, dry_run=dry_run))
+    return inter.followup.embeds
+
+
+def test_apply_all_dry_run_reports_and_changes_nothing(tasks, monkeypatch):
+    g, ok, missed, newbie = _server(tasks)
+    embeds = _apply_all(tasks, monkeypatch, g, dry_run=True)
+    assert all(m.calls == [] for m in g.members)
+    assert "DRY RUN" in embeds[0].title
+    assert "Would change (3)" in embeds[0].fields[0].name  # missed: -lvl0; newbie: +lvl0, -unverified
+    assert "7 member(s) checked, 2 would change" in embeds[-1].footer.text
+
+
+def test_apply_all_fixes_only_out_of_line_members(tasks, monkeypatch):
+    g, ok, missed, newbie = _server(tasks)
+    embeds = _apply_all(tasks, monkeypatch, g, dry_run=False)
+    assert missed.calls == [("remove", [LVL0])]
+    assert newbie.calls == [("remove", [UNVERIFIED]), ("add", [LVL0])]
+    assert all(m.calls == [] for m in ok)
+    assert "2 changed" in embeds[-1].footer.text
+    # a second run finds nothing left to do
+    for m in g.members:
+        m.calls = []
+    embeds = _apply_all(tasks, monkeypatch, g, dry_run=False)
+    assert all(m.calls == [] for m in g.members)
+    assert embeds[0].fields[0].name == "✅ All Clear"

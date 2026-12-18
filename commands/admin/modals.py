@@ -54,12 +54,7 @@ class CountingConfigModal(discord.ui.Modal, title="Configure Counting"):
         )
 
 
-class LevelSettingsModal(discord.ui.Modal, title="Configure Level Roles"):
-    level_prefix = discord.ui.Label(
-        text="Level Role Prefix (optional)",
-        description="Leave blank to keep the current prefix.",
-        component=discord.ui.TextInput(style=discord.TextStyle.short, required=False, max_length=20),
-    )
+class LevelSettingsModal(discord.ui.Modal, title="Configure Verification Roles"):
     verified_role = discord.ui.Label(
         text="Verified Role (optional)",
         description="Leave empty to keep the current setting.",
@@ -71,9 +66,8 @@ class LevelSettingsModal(discord.ui.Modal, title="Configure Level Roles"):
         component=discord.ui.RoleSelect(min_values=0, max_values=1, required=False),
     )
 
-    def __init__(self, guild: discord.Guild, current_prefix: str, current_verified: str, current_unverified: str):
+    def __init__(self, guild: discord.Guild, current_verified: str, current_unverified: str):
         super().__init__()
-        self.level_prefix.component.placeholder = current_prefix
         verified_role_obj = discord.utils.get(guild.roles, name=current_verified)
         if verified_role_obj:
             self.verified_role.component.default_values = [verified_role_obj]
@@ -83,10 +77,6 @@ class LevelSettingsModal(discord.ui.Modal, title="Configure Level Roles"):
 
     async def on_submit(self, interaction: discord.Interaction):
         guild_id = interaction.guild.id
-        prefix = self.level_prefix.component.value
-        if prefix:
-            db.set_guild_setting(guild_id, "level_role_prefix", prefix)
-
         verified = list(self.verified_role.component.values)
         if verified:
             db.set_guild_setting(guild_id, "verified_role_name", verified[0].name)
@@ -95,11 +85,10 @@ class LevelSettingsModal(discord.ui.Modal, title="Configure Level Roles"):
         if unverified:
             db.set_guild_setting(guild_id, "unverified_role_name", unverified[0].name)
 
-        current_prefix = db.get_guild_setting(guild_id, "level_role_prefix", "lvl ")
         current_verified = db.get_guild_setting(guild_id, "verified_role_name", "verified")
         current_unverified = db.get_guild_setting(guild_id, "unverified_role_name", "unverified")
         await interaction.response.send_message(
-            f"✅ Updated level settings:\n• level_role_prefix: `{current_prefix}`\n"
+            f"✅ Updated verification roles:\n"
             f"• verified_role_name: `{current_verified}`\n• unverified_role_name: `{current_unverified}`",
             ephemeral=True,
         )

@@ -398,55 +398,6 @@ class AdminToolsGroup(GuildOnlyGroup):
             logger.error(f"Error in mirror_copy_existing: {e}")
             await interaction.channel.send(f"❌ Error copying messages: {str(e)[:200]}")
 
-    @app_commands.command(name="assignlvl0", description="Assign lvl 0 to all verified members without a level role")
-    @owner_or_permissions(manage_roles=True)
-    async def assign_lvl0(self, interaction: discord.Interaction):
-        """Assign lvl 0 role to verified members who don't have any level role."""
-        await interaction.response.defer(ephemeral=True)
-        try:
-            if not db.connection_pool:
-                db.init_pool()
-            verified_name = db.get_guild_setting(interaction.guild.id, "verified_role_name", "verified")
-            prefix = db.get_guild_setting(interaction.guild.id, "level_role_prefix", "lvl ")
-            lvl0_name = f"{prefix}0"
-
-            verified_role = discord.utils.get(interaction.guild.roles, name=verified_name)
-            lvl0_role = discord.utils.get(interaction.guild.roles, name=lvl0_name)
-
-            if not verified_role:
-                await send_error(interaction, f"No '{verified_name}' role found in this server.")
-                return
-            if not lvl0_role:
-                await send_error(interaction, f"No '{lvl0_name}' role found in this server.")
-                return
-
-            assigned_count = 0
-            errors = []
-            for member in interaction.guild.members:
-                if member.bot or verified_role not in member.roles:
-                    continue
-                has_lvl_role = any(role.name.lower().startswith(prefix.lower()) for role in member.roles)
-                if has_lvl_role:
-                    continue
-                try:
-                    await member.add_roles(lvl0_role, reason=f"Manual lvl 0 assignment by {interaction.user}")
-                    assigned_count += 1
-                except Exception as e:
-                    errors.append(f"{member.display_name}: {str(e)[:50]}")
-                    logger.error(f"Error assigning lvl 0 to {member.display_name}: {e}")
-
-            response = f"✅ Assigned lvl 0 to **{assigned_count}** member(s)"
-            if errors:
-                response += f"\n\n⚠️ Failed to assign {len(errors)} member(s):"
-                for error in errors[:5]:
-                    response += f"\n- {error}"
-                if len(errors) > 5:
-                    response += f"\n... and {len(errors) - 5} more"
-
-            await interaction.followup.send(response, ephemeral=True)
-        except Exception as e:
-            await error_response(interaction, e, context="assign_lvl0")
-
     @app_commands.command(name="kickunverified", description="Kick unverified users who have been in the server for 30+ days")
     @app_commands.describe(dry_run="Preview who would be kicked without actually kicking them")
     @app_commands.default_permissions(kick_members=True)
