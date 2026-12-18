@@ -6,6 +6,7 @@ to check and re-add it by hand."""
 import discord
 
 from database import db
+from utils.guild_roles import get_verified_role
 from utils.logger import logger
 
 
@@ -25,8 +26,7 @@ async def reassign_sticky_roles(before: discord.Member, after: discord.Member) -
         if after.bot:
             return
 
-        verified_role_name = db.get_guild_setting(after.guild.id, "verified_role_name", "verified")
-        verified_role = discord.utils.get(after.guild.roles, name=verified_role_name)
+        verified_role = get_verified_role(after.guild)
         if not verified_role:
             return
 

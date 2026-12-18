@@ -5,6 +5,7 @@ import re
 import discord
 
 from database import db
+from utils.guild_roles import set_verified_role
 from utils.logger import logger
 
 MESSAGE_URL_RE = re.compile(r'https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)')
@@ -39,13 +40,12 @@ class VerifySettingsModal(discord.ui.Modal, title="Rules Agreement Settings"):
     )
 
     def __init__(
-        self, guild: discord.Guild, current_verified_role_name: str, current_remove_on_verify: bool,
+        self, guild: discord.Guild, current_verified_role, current_remove_on_verify: bool,
         current_remove_on_leave: bool, current_message_urls: list[str] = None,
     ):
         super().__init__()
-        role_obj = discord.utils.get(guild.roles, name=current_verified_role_name)
-        if role_obj:
-            self.verified_role.component.default_values = [role_obj]
+        if current_verified_role:
+            self.verified_role.component.default_values = [current_verified_role]
         for opt in self.remove_on_verify.component.options:
             opt.default = opt.value == ("true" if current_remove_on_verify else "false")
         for opt in self.remove_on_leave.component.options:
@@ -59,7 +59,7 @@ class VerifySettingsModal(discord.ui.Modal, title="Rules Agreement Settings"):
 
         roles = list(self.verified_role.component.values)
         if roles:
-            db.set_guild_setting(guild_id, 'verified_role_name', roles[0].name)
+            set_verified_role(guild_id, roles[0])
             changes.append(f"Verified role: {roles[0].mention}")
 
         remove_on_verify = self.remove_on_verify.component.values[0] == "true"

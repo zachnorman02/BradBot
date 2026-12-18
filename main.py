@@ -83,6 +83,11 @@ bot = commands.Bot(command_prefix=BOT_PREFIX, intents=intents)
 # one pass -- see commands/registry.py for the full list.
 register_all(bot.tree)
 
+# Any command/modal/button that raises without answering gets an ephemeral
+# error reply instead of hanging on "thinking…" (see utils/interaction_errors.py).
+from utils.interaction_errors import install as install_error_handlers  # noqa: E402
+install_error_handlers(bot.tree)
+
 
 # ============================================================================
 # EVENT HANDLERS

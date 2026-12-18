@@ -10,6 +10,7 @@ from discord import app_commands
 
 from commands.common import GuildOnlyGroup, owner_or_permissions
 from database import db
+from utils.guild_roles import get_unverified_role, get_verification_category
 from utils.logger import logger
 from utils.interaction_helpers import send_error, send_success, error_response
 from utils.role_permissions import check_role_hierarchy
@@ -407,14 +408,13 @@ class AdminToolsGroup(GuildOnlyGroup):
         try:
             if not db.connection_pool:
                 db.init_pool()
-            unverified_name = db.get_guild_setting(interaction.guild.id, "unverified_role_name", "unverified")
-            unverified_role = discord.utils.get(interaction.guild.roles, name=unverified_name)
+            unverified_role = get_unverified_role(interaction.guild)
 
             if not unverified_role:
-                await send_error(interaction, f"No '{unverified_name}' role found in this server.")
+                await send_error(interaction, "No unverified role is set. Pick it in `/admin config level_settings`.")
                 return
 
-            verification_category = discord.utils.get(interaction.guild.categories, name="verification")
+            verification_category = get_verification_category(interaction.guild)
 
             now = dt.datetime.now(dt.timezone.utc)
             kicked_count = 0

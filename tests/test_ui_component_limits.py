@@ -10,7 +10,6 @@ import inspect
 import os
 import pkgutil
 import sys
-from types import SimpleNamespace as NS
 
 import pytest
 
@@ -48,6 +47,7 @@ class _Fake:
         self.display_name = "Test Name"
         self.mention = f"<@{i}>"
         self.roles = []
+        self.categories = []
         self.members = []
         self.guild = self
         self.color = discord.Color.default()
@@ -76,6 +76,8 @@ def _arg_for(param):
     ann = param.annotation
     if param.default is not inspect.Parameter.empty:
         return param.default
+    if name.startswith("current_") and name.endswith(("_role", "_category")):
+        return discord.Object(id=1)  # what RoleSelect/ChannelSelect defaults accept
     if ann in (bool,) or name.startswith(("current_remove", "is_", "allow")):
         return False
     if ann is int or name.endswith(("_id", "_count")):
@@ -87,6 +89,14 @@ def _arg_for(param):
     if ann is list or name.endswith(("_ids", "_urls", "_list", "options")):
         return []
     return _Fake()
+
+
+@pytest.fixture(autouse=True)
+def _no_database(monkeypatch):
+    """Some modals prefill from guild settings; answer "not set" offline."""
+    from database import db
+    monkeypatch.setattr(db, "get_guild_setting", lambda *a, **k: "")
+    monkeypatch.setattr(db, "set_guild_setting", lambda *a, **k: None)
 
 
 def _build(cls):

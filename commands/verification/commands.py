@@ -7,6 +7,7 @@ import discord
 from discord import app_commands
 
 from database import db
+from utils.guild_roles import get_verified_role
 from utils.logger import logger
 from utils.interaction_helpers import require_guild, send_error, send_success, send_info
 from commands.common import owner_or_permissions
@@ -31,13 +32,13 @@ class RulesAgreementGroup(app_commands.Group):
         if not await require_guild(interaction):
             return
 
-        current_verified_role_name = db.get_guild_setting(interaction.guild.id, 'verified_role_name', 'verified')
+        current_verified_role = get_verified_role(interaction.guild)
         current_remove_on_verify = db.get_guild_setting(interaction.guild.id, 'rules_reaction_cleanup_on_verify_enabled', 'false').lower() == 'true'
         current_remove_on_leave = db.get_guild_setting(interaction.guild.id, 'rules_reaction_cleanup_on_leave_enabled', 'false').lower() == 'true'
         current_message_urls = [m['jump_url'] for m in db.get_rules_agreement_messages(interaction.guild.id) if m.get('jump_url')]
 
         await interaction.response.send_modal(VerifySettingsModal(
-            interaction.guild, current_verified_role_name, current_remove_on_verify, current_remove_on_leave, current_message_urls,
+            interaction.guild, current_verified_role, current_remove_on_verify, current_remove_on_leave, current_message_urls,
         ))
 
     @app_commands.command(name="sticky_roles", description="Configure roles reassigned on verification if the member held them when they last left (Admin only)")
@@ -101,12 +102,11 @@ class RulesAgreementGroup(app_commands.Group):
 
         remove_on_verify = db.get_guild_setting(interaction.guild.id, 'rules_reaction_cleanup_on_verify_enabled', 'false').lower() == 'true'
         remove_on_leave = db.get_guild_setting(interaction.guild.id, 'rules_reaction_cleanup_on_leave_enabled', 'false').lower() == 'true'
-        verified_role_name = db.get_guild_setting(interaction.guild.id, 'verified_role_name', 'verified')
-        verified_role = discord.utils.get(interaction.guild.roles, name=verified_role_name)
+        verified_role = get_verified_role(interaction.guild)
 
         embed.add_field(name="🧹 Remove Reactions On Verify", value="🟢 Enabled" if remove_on_verify else "🔴 Disabled", inline=False)
         embed.add_field(name="🚪 Remove Reactions On Leave", value="🟢 Enabled" if remove_on_leave else "🔴 Disabled", inline=False)
-        embed.add_field(name="✅ Verified Role", value=verified_role.mention if verified_role else f"{verified_role_name} (not found)", inline=False)
+        embed.add_field(name="✅ Verified Role", value=verified_role.mention if verified_role else "Not set (pick it in /verify settings)", inline=False)
 
         for i, msg_data in enumerate(rules_messages, 1):
             embed.add_field(name=f"Message {i}", value=f"Channel: <#{msg_data['channel_id']}>\n[Jump to message]({msg_data.get('jump_url', '#')})", inline=False)

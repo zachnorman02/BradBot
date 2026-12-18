@@ -3,6 +3,8 @@ Message mirroring functionality
 Automatically copies messages to configured target channels and keeps them synced
 """
 import discord
+
+from utils.embeds import add_attachment_links
 from typing import Optional
 from database import db
 
@@ -34,23 +36,9 @@ def create_mirror_embed(message: discord.Message) -> discord.Embed:
     # Add footer showing source channel
     embed.set_footer(text=f"Mirrored from #{message.channel.name}")
     
-    # Handle attachments
-    if message.attachments:
-        # Add attachment URLs to embed
-        attachment_text = "\n\n**Attachments:**\n" + "\n".join(
-            f"[{att.filename}]({att.url})" for att in message.attachments
-        )
-        
-        # Append to description if it fits
-        if len(embed.description + attachment_text) <= 4096:
-            embed.description += attachment_text
-        else:
-            embed.add_field(
-                name="📎 Attachments",
-                value="\n".join(f"[{att.filename}]({att.url})" for att in message.attachments[:10]),
-                inline=False
-            )
-    
+    # Handle attachments (description if it fits, else a length-safe field)
+    add_attachment_links(embed, message.attachments)
+
     return embed
 
 
@@ -155,19 +143,7 @@ async def handle_message_edit(before: Optional[discord.Message], after: discord.
             embed.set_footer(text=f"Mirrored from #{after.channel.name} • Edited")
             
             # Handle attachments
-            if after.attachments:
-                attachment_text = "\n\n**Attachments:**\n" + "\n".join(
-                    f"[{att.filename}]({att.url})" for att in after.attachments
-                )
-                
-                if len(embed.description + attachment_text) <= 4096:
-                    embed.description += attachment_text
-                else:
-                    embed.add_field(
-                        name="📎 Attachments",
-                        value="\n".join(f"[{att.filename}]({att.url})" for att in after.attachments[:10]),
-                        inline=False
-                    )
+            add_attachment_links(embed, after.attachments)
             
             # Handle embeds from original message
             embeds_to_send = [embed]

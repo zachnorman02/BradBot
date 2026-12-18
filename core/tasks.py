@@ -5,6 +5,7 @@ import discord
 import datetime as dt
 import asyncio
 from database import db
+from utils.guild_roles import get_verified_role, get_unverified_role, get_verification_category
 from utils.role_rules import plan_role_changes
 from collections import defaultdict
 from commands.booster.helpers import (
@@ -102,8 +103,7 @@ async def handle_rules_reaction_cleanup_on_verify(before: discord.Member, after:
         if not enabled:
             return
 
-        verified_role_name = db.get_guild_setting(after.guild.id, "verified_role_name", "verified")
-        verified_role = discord.utils.get(after.guild.roles, name=verified_role_name)
+        verified_role = get_verified_role(after.guild)
         if not verified_role:
             return
 
@@ -701,12 +701,9 @@ async def daily_maintenance_check(bot):
                 
                 try:
                     # Get role objects for this guild
-                    verified_name = db.get_guild_setting(guild.id, "verified_role_name", "verified")
-                    unverified_name = db.get_guild_setting(guild.id, "unverified_role_name", "unverified")
-
-                    verified_role = discord.utils.get(guild.roles, name=verified_name)
-                    unverified_role = discord.utils.get(guild.roles, name=unverified_name)
-                    verification_category = discord.utils.get(guild.categories, name="verification")
+                    verified_role = get_verified_role(guild)
+                    unverified_role = get_unverified_role(guild)
+                    verification_category = get_verification_category(guild)
                     
                     # Check guild automation settings
                     booster_roles_enabled = db.get_guild_setting(guild.id, 'booster_roles_enabled', 'true').lower() == 'true'

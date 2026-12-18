@@ -4,6 +4,7 @@ embed builder behind `/verify check` and its refresh button."""
 import discord
 
 from database import db
+from utils.guild_roles import get_verified_role
 from utils.logger import logger
 from utils.interaction_helpers import send_error
 
@@ -129,12 +130,11 @@ async def run_rules_reaction_cleanup(
         return
 
     verified_member_ids = set()
-    verified_role_name = db.get_guild_setting(interaction.guild.id, "verified_role_name", "verified")
-    verified_role = discord.utils.get(interaction.guild.roles, name=verified_role_name)
+    verified_role = get_verified_role(interaction.guild)
 
     if include_verified:
         if not verified_role:
-            await send_error(interaction, f"Could not find the verified role named '{verified_role_name}'.")
+            await send_error(interaction, "No verified role is set. Pick it in `/verify settings`.")
             return
         verified_member_ids = {m.id for m in verified_role.members if not m.bot}
 

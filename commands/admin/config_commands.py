@@ -4,7 +4,7 @@ import discord
 from discord import app_commands
 
 from commands.common import GuildOnlyGroup
-from commands.admin.modals import CountingConfigModal, LevelSettingsModal
+from commands.admin.modals import verification_settings_text, CountingConfigModal, LevelSettingsModal
 from database import db
 from utils.interaction_helpers import send_error, send_success
 
@@ -60,7 +60,7 @@ class AdminConfigGroup(GuildOnlyGroup):
         db.set_counting_number(interaction.guild.id, number)
         await send_success(interaction, f"Counting set. Next expected number is now **{number}**.")
 
-    @app_commands.command(name="level_settings", description="Configure the verified/unverified roles")
+    @app_commands.command(name="level_settings", description="Configure the verified/unverified roles and verification category")
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(show="If true, only show current settings")
     async def level_settings(self, interaction: discord.Interaction, show: bool = False):
@@ -69,17 +69,9 @@ class AdminConfigGroup(GuildOnlyGroup):
         if not db.connection_pool:
             db.init_pool()
 
-        current_verified = db.get_guild_setting(interaction.guild.id, "verified_role_name", "verified")
-        current_unverified = db.get_guild_setting(interaction.guild.id, "unverified_role_name", "unverified")
-
         if show:
             await interaction.response.send_message(
-                f"📋 Verification roles:\n"
-                f"• verified_role_name: `{current_verified}`\n• unverified_role_name: `{current_unverified}`",
-                ephemeral=True,
-            )
+                verification_settings_text(interaction.guild, "📋 Verification settings"), ephemeral=True)
             return
 
-        await interaction.response.send_modal(
-            LevelSettingsModal(interaction.guild, current_verified, current_unverified)
-        )
+        await interaction.response.send_modal(LevelSettingsModal(interaction.guild))

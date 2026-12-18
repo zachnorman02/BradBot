@@ -2,12 +2,13 @@
 import datetime as dt
 
 import discord
-from discord import app_commands, ui
+from discord import app_commands
 
 from commands.common import GuildOnlyGroup, owner_or_permissions
 from commands.permissions.helpers import record_role_deny_attempt
 from commands.permissions.modals import ScheduleRoleModal
 from database import db
+from utils.paged_select import PagedSelectView
 from utils.logger import logger
 from utils.interaction_helpers import send_error, send_success, error_response
 from utils.role_permissions import check_role_hierarchy
@@ -26,40 +27,33 @@ def _parse_duration_seconds(duration: str) -> int | None:
     return int(match.group(1)) * multipliers.get(match.group(2), 0)
 
 
-class ScheduleDeleteSelect(ui.Select):
-    """Dropdown of a guild's pending scheduled role changes; picking one
-    deletes it immediately -- no need to look up and retype a numeric ID."""
+def schedule_delete_view(guild: discord.Guild, entries: list[dict]) -> PagedSelectView:
+    """Paged dropdown of a guild's pending scheduled role changes; picking
+    one deletes it immediately -- no need to look up and retype an ID."""
+    options = []
+    for e in entries:
+        member = guild.get_member(e["user_id"])
+        user_label = member.display_name if member else f"User {e['user_id']}"
+        add_names = [guild.get_role(rid).name for rid in e["add_ids"] if guild.get_role(rid)]
+        rem_names = [guild.get_role(rid).name for rid in e["remove_ids"] if guild.get_role(rid)]
+        parts = []
+        if add_names:
+            parts.append("+" + ",".join(add_names))
+        if rem_names:
+            parts.append("-" + ",".join(rem_names))
+        when = e["run_at"].strftime("%Y-%m-%d %H:%M UTC")
+        options.append(discord.SelectOption(
+            label=f"{user_label} • {' '.join(parts)}"[:100],
+            value=str(e["id"]),
+            description=f"Runs {when}"[:100],
+        ))
 
-    def __init__(self, guild: discord.Guild, entries: list[dict]):
-        options = []
-        for e in entries[:25]:
-            member = guild.get_member(e["user_id"])
-            user_label = member.display_name if member else f"User {e['user_id']}"
-            add_names = [guild.get_role(rid).name for rid in e["add_ids"] if guild.get_role(rid)]
-            rem_names = [guild.get_role(rid).name for rid in e["remove_ids"] if guild.get_role(rid)]
-            parts = []
-            if add_names:
-                parts.append("+" + ",".join(add_names))
-            if rem_names:
-                parts.append("-" + ",".join(rem_names))
-            when = e["run_at"].strftime("%Y-%m-%d %H:%M UTC")
-            options.append(discord.SelectOption(
-                label=f"{user_label} • {' '.join(parts)}"[:100],
-                value=str(e["id"]),
-                description=f"Runs {when}"[:100],
-            ))
-        super().__init__(placeholder="Select a scheduled change to delete...", options=options)
-
-    async def callback(self, interaction: discord.Interaction):
-        sched_id = int(self.values[0])
+    async def on_pick(interaction: discord.Interaction, value: str):
+        sched_id = int(value)
         db.delete_scheduled_role_change(sched_id, interaction.guild.id)
         await interaction.response.edit_message(content=f"🗑️ Deleted scheduled role change `{sched_id}`", view=None)
 
-
-class ScheduleDeleteView(ui.View):
-    def __init__(self, guild: discord.Guild, entries: list[dict]):
-        super().__init__(timeout=300)
-        self.add_item(ScheduleDeleteSelect(guild, entries))
+    return PagedSelectView(options, on_pick, "Select a scheduled change to delete...")
 
 
 class PermissionsRoleGroup(GuildOnlyGroup):
@@ -196,11 +190,6 @@ class PermissionsRoleGroup(GuildOnlyGroup):
         if not entries:
             await interaction.response.send_message("📋 No pending scheduled role changes.", ephemeral=True)
             return
-        if len(entries) > 25:
-            await interaction.response.send_message(
-                "⚠️ Too many pending schedules to list in one dropdown (25 max) -- delete a few, then try again.", ephemeral=True
-            )
-            return
         await interaction.response.send_message(
-            "Pick a scheduled change to delete:", view=ScheduleDeleteView(interaction.guild, entries), ephemeral=True
+            "Pick a scheduled change to delete:", view=schedule_delete_view(interaction.guild, entries), ephemeral=True
         )

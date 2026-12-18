@@ -11,6 +11,7 @@ from commands.permissions.helpers import build_conditional_role_configs_embed, s
 from commands.permissions.modals import ConditionalRoleConfigModal
 from commands.permissions.views import ConditionalRoleListView
 from database import db
+from utils.embeds import build_line_report
 from utils.interaction_helpers import send_error, send_success, error_response
 
 
@@ -226,91 +227,80 @@ class PermissionsConditionalGroup(GuildOnlyGroup):
     @app_commands.describe(dry_run="If True, only report what would change without making changes")
     async def bulk_check(self, interaction: discord.Interaction, dry_run: bool = True):
         await interaction.response.defer(ephemeral=True)
-        configs = db.get_all_conditional_role_configs(interaction.guild.id)
+        guild = interaction.guild
+        configs = db.get_all_conditional_role_configs(guild.id)
         if not configs:
             await send_error(interaction, "No conditional roles configured for this server.")
             return
 
-        results = {'removed': [], 'granted': [], 'errors': []}
+        # Load overrides and eligibility for the whole server once, instead of
+        # two queries per member per config (which took minutes and stalled
+        # the bot while it ran).
+        overrides = {(o['user_id'], o['role_id']) for o in db.get_conditional_role_overrides(guild.id)}
+        eligible = {c['role_id']: {e['user_id'] for e in db.get_conditional_role_eligible_users(guild.id, c['role_id'])}
+                    for c in configs}
 
-        async for member in interaction.guild.fetch_members(limit=None):
+        lines, errors = [], []
+        removed = granted = 0
+
+        async def change(member, role, add: bool, reason: str, unmark: bool, line: str):
+            nonlocal removed, granted
+            lines.append(line)
+            if add:
+                granted += 1
+            else:
+                removed += 1
+            if dry_run or not role:
+                return
+            try:
+                if add:
+                    await member.add_roles(role, reason=reason)
+                else:
+                    await member.remove_roles(role, reason=reason)
+                if unmark:
+                    db.unmark_conditional_role_eligible(guild.id, member.id, role.id)
+            except Exception as e:
+                errors.append(f"⚠️ Failed to {'grant' if add else 'remove'} {role.name} for {member.mention}: {e}"[:300])
+
+        async for member in guild.fetch_members(limit=None):
             if member.bot:
                 continue
-            try:
-                for config in configs:
-                    conditional_role_id = config['role_id']
-                    blocking_role_ids = config.get('blocking_role_ids', [])
-                    deferral_role_ids = config.get('deferral_role_ids', [])
+            member_role_ids = {r.id for r in member.roles}
+            for config in configs:
+                role_id = config['role_id']
+                blocking = config.get('blocking_role_ids', [])
+                deferral = config.get('deferral_role_ids', [])
+                role = guild.get_role(role_id)
+                role_name = role.name if role else f"Role {role_id}"
+                has_role = role_id in member_role_ids
+                has_blocking = any(r in member_role_ids for r in blocking)
+                has_deferral = any(r in member_role_ids for r in deferral)
 
-                    member_role_ids = {r.id for r in member.roles}
-                    has_conditional_role = conditional_role_id in member_role_ids
-                    has_blocking_role = any(rid in member_role_ids for rid in blocking_role_ids)
-                    has_deferral_role = any(rid in member_role_ids for rid in deferral_role_ids)
-                    has_override = db.has_conditional_role_override(interaction.guild.id, member.id, conditional_role_id)
-                    eligibility = db.get_conditional_role_eligibility(interaction.guild.id, member.id, conditional_role_id)
-                    is_deferred = bool(eligibility)
+                if (member.id, role_id) in overrides:
+                    if not has_role:
+                        await change(member, role, True, "Conditional role override enabled", True,
+                                     f"✨ Grant {role_name} to {member.mention} (override enabled)")
+                    continue
+                if has_role and has_blocking:
+                    names = ", ".join(guild.get_role(r).mention for r in blocking if r in member_role_ids and guild.get_role(r))
+                    await change(member, role, False, "Conditional role check: user has blocking roles", True,
+                                 f"🗑️ Remove {role_name} from {member.mention} (blocking: {names or 'blocking role'})")
+                    continue
+                if has_role and has_deferral and deferral:
+                    await change(member, role, False, "Conditional role check: user has deferral roles", False,
+                                 f"🗑️ Remove {role_name} from {member.mention} (has deferral roles)")
+                elif (member.id in eligible.get(role_id, set()) and not has_deferral and not has_role
+                      and not has_blocking and deferral):
+                    await change(member, role, True, "Conditional role check: criteria met", True,
+                                 f"✨ Grant {role_name} to {member.mention} (eligible, deferral criteria met)")
 
-                    conditional_role = interaction.guild.get_role(conditional_role_id)
-                    role_name = conditional_role.name if conditional_role else f"Role {conditional_role_id}"
-
-                    if has_override:
-                        if not has_conditional_role:
-                            results['granted'].append(f"Grant {role_name} to {member.mention} (override enabled)")
-                            if not dry_run and conditional_role:
-                                try:
-                                    await member.add_roles(conditional_role, reason="Conditional role override enabled")
-                                    db.unmark_conditional_role_eligible(interaction.guild.id, member.id, conditional_role_id)
-                                except Exception as e:
-                                    results['errors'].append(f"Failed to grant {role_name} to {member.mention}: {e}")
-                        continue
-
-                    if has_conditional_role and has_blocking_role:
-                        blocking_mentions = [interaction.guild.get_role(rid).mention for rid in blocking_role_ids if rid in member_role_ids and interaction.guild.get_role(rid)]
-                        results['removed'].append(f"Remove {role_name} from {member.mention} (has blocking roles: {', '.join(blocking_mentions) if blocking_mentions else 'blocking role'})")
-                        if not dry_run and conditional_role:
-                            try:
-                                await member.remove_roles(conditional_role, reason="Conditional role check: user has blocking roles")
-                                db.unmark_conditional_role_eligible(interaction.guild.id, member.id, conditional_role_id)
-                            except Exception as e:
-                                results['errors'].append(f"Failed to remove {role_name} from {member.mention}: {e}")
-                        continue
-
-                    if has_conditional_role and has_deferral_role and deferral_role_ids:
-                        results['removed'].append(f"Remove {role_name} from {member.mention} (has deferral roles)")
-                        if not dry_run and conditional_role:
-                            try:
-                                await member.remove_roles(conditional_role, reason="Conditional role check: user has deferral roles")
-                            except Exception as e:
-                                results['errors'].append(f"Failed to remove {role_name} from {member.mention}: {e}")
-                    elif is_deferred and not has_deferral_role and not has_conditional_role and not has_blocking_role and deferral_role_ids:
-                        results['granted'].append(f"Grant {role_name} to {member.mention} (eligible, deferral criteria met)")
-                        if not dry_run and conditional_role:
-                            try:
-                                await member.add_roles(conditional_role, reason="Conditional role check: criteria met")
-                                db.unmark_conditional_role_eligible(interaction.guild.id, member.id, conditional_role_id)
-                            except Exception as e:
-                                results['errors'].append(f"Failed to grant {role_name} to {member.mention}: {e}")
-            except Exception as e:
-                results['errors'].append(f"Error checking member {member.mention}: {e}")
-
-        mode_text = "📋 DRY RUN" if dry_run else "✅ EXECUTED"
-        embed = discord.Embed(title=f"{mode_text} - Conditional Role Check", color=discord.Color.blue() if dry_run else discord.Color.green())
-
-        for key, label, emoji in (('removed', 'To Remove', '🗑️'), ('granted', 'To Grant', '✨')):
-            items = results[key]
-            if items:
-                embed.add_field(name=f"{emoji} {label} ({len(items)})", value="\n".join(items[:10]), inline=False)
-                if len(items) > 10:
-                    embed.add_field(name="...", value=f"and {len(items) - 10} more", inline=False)
-
-        if results['errors']:
-            embed.add_field(name=f"⚠️ Errors ({len(results['errors'])})", value="\n".join(results['errors'][:5]), inline=False)
-            if len(results['errors']) > 5:
-                embed.add_field(name="...", value=f"and {len(results['errors']) - 5} more", inline=False)
-
-        if not results['removed'] and not results['granted'] and not results['errors']:
-            embed.description = "✅ All conditional roles are correctly assigned!"
-        elif dry_run:
-            embed.set_footer(text="Use dry_run: false to apply these changes")
-
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        if dry_run:
+            title = "📋 DRY RUN - Conditional Role Check"
+            footer = f"Would remove {removed}, grant {granted}. Use dry_run: False to apply."
+        else:
+            title = "✅ EXECUTED - Conditional Role Check"
+            footer = f"Removed {removed}, granted {granted}" + (f", {len(errors)} failed" if errors else "") + "."
+        for embed in build_line_report(lines + errors, title=title, footer=footer, heading="Changes",
+                                       all_clear="All conditional roles are correctly assigned!",
+                                       color=discord.Color.blue() if dry_run else discord.Color.green()):
+            await interaction.followup.send(embed=embed, ephemeral=True)

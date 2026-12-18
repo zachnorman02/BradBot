@@ -5,90 +5,43 @@ AutomationRuleModal."""
 import asyncio
 
 import discord
-from discord import app_commands, ui
+from discord import app_commands
 
 from commands.common import GuildOnlyGroup
 from commands.permissions.modals import AutomationRuleModal
 from database import db
 from utils.role_rules import plan_role_changes
+from utils.embeds import build_line_report
+from utils.paged_select import PagedSelectView
 from utils.interaction_helpers import send_error
 
 
-class RuleRemoveSelect(ui.Select):
-    """Dropdown of a guild's active auto-role rules; picking one deletes it
-    immediately -- no modal needed since there's nothing to type, just one
-    thing to pick."""
+def rule_remove_view(guild: discord.Guild, rules: list[dict]) -> PagedSelectView:
+    """Paged dropdown of a guild's active auto-role rules; picking one
+    deletes it immediately -- nothing to type, just one thing to pick."""
+    options = []
+    for rule in rules:
+        trigger = guild.get_role(rule['trigger_role_id'])
+        options.append(discord.SelectOption(
+            label=rule['rule_name'][:100],
+            value=rule['rule_name'][:100],
+            description=f"Trigger: {trigger.name if trigger else 'deleted role'}"[:100],
+        ))
 
-    def __init__(self, guild: discord.Guild, rules: list[dict]):
-        options = []
-        for rule in rules[:25]:
-            trigger = guild.get_role(rule['trigger_role_id'])
-            options.append(discord.SelectOption(
-                label=rule['rule_name'][:100],
-                value=rule['rule_name'],
-                description=f"Trigger: {trigger.name if trigger else 'deleted role'}"[:100],
-            ))
-        super().__init__(placeholder="Select a rule to delete...", options=options)
-
-    async def callback(self, interaction: discord.Interaction):
-        rule_name = self.values[0]
+    async def on_pick(interaction: discord.Interaction, rule_name: str):
         db.remove_role_rule(interaction.guild.id, rule_name)
         await interaction.response.edit_message(content=f"🗑️ Removed role rule `{rule_name}`", view=None)
 
-
-class RuleRemoveView(ui.View):
-    def __init__(self, guild: discord.Guild, rules: list[dict]):
-        super().__init__(timeout=300)
-        self.add_item(RuleRemoveSelect(guild, rules))
-
-
-# Discord limits: 1,024 characters per embed field, 25 fields and 6,000
-# characters per embed, 10 embeds per message. Stay well inside them.
-_FIELD_CHARS = 1000
-_FIELDS_PER_EMBED = 5
-_MAX_EMBEDS = 5
+    return PagedSelectView(options, on_pick, "Select a rule to delete...")
 
 
 def build_compliance_embeds(issues: list[str], checked: int,
                             title: str = "🔍 Role Rule Compliance Check",
                             footer: str = None, heading: str = "⚠️ Issues Found",
                             all_clear: str = "No compliance issues found!") -> list[discord.Embed]:
-    """A report as one or more embeds that never exceed Discord's limits,
-    however many lines there are (beyond the cap it says how many more
-    there were)."""
+    """Report embeds for check_all/apply_all (see utils.embeds for limits)."""
     footer = footer or f"{checked} member(s) checked. Read-only: issues are not fixed automatically."
-    if not issues:
-        embed = discord.Embed(title=title, color=discord.Color.blue())
-        embed.add_field(name="✅ All Clear", value=all_clear, inline=False)
-        embed.set_footer(text=footer)
-        return [embed]
-
-    chunks, current = [], ""
-    for line in issues:
-        line = line[:_FIELD_CHARS]
-        if current and len(current) + 1 + len(line) > _FIELD_CHARS:
-            chunks.append(current)
-            current = line
-        else:
-            current = f"{current}\n{line}" if current else line
-    if current:
-        chunks.append(current)
-
-    capacity = _FIELDS_PER_EMBED * _MAX_EMBEDS
-    shown, hidden = chunks[:capacity], chunks[capacity:]
-    hidden_lines = sum(c.count("\n") + 1 for c in hidden)
-
-    embeds = []
-    for i in range(0, len(shown), _FIELDS_PER_EMBED):
-        embed = discord.Embed(title=title if not embeds else f"{title} (cont.)", color=discord.Color.orange())
-        for j, chunk in enumerate(shown[i:i + _FIELDS_PER_EMBED]):
-            name = f"{heading} ({len(issues)})" if i + j == 0 else "\u200b"
-            embed.add_field(name=name, value=chunk, inline=False)
-        embeds.append(embed)
-    if hidden_lines:
-        embeds[-1].add_field(name="...", value=f"and {hidden_lines} more", inline=False)
-    embeds[-1].set_footer(text=footer)
-    return embeds
+    return build_line_report(issues, title=title, footer=footer, heading=heading, all_clear=all_clear)
 
 
 def collect_rule_changes(guild: discord.Guild, rules: list):
@@ -133,13 +86,8 @@ class PermissionsAutomationGroup(GuildOnlyGroup):
         if not rules:
             await interaction.response.send_message("📋 No role rules configured for this server.", ephemeral=True)
             return
-        if len(rules) > 25:
-            await interaction.response.send_message(
-                "⚠️ Too many rules to list in one dropdown (25 max) -- delete a few, then try again.", ephemeral=True
-            )
-            return
         await interaction.response.send_message(
-            "Pick a rule to delete:", view=RuleRemoveView(interaction.guild, rules), ephemeral=True
+            "Pick a rule to delete:", view=rule_remove_view(interaction.guild, rules), ephemeral=True
         )
 
     @app_commands.command(name="list", description="Show all auto-role rules")
@@ -151,22 +99,22 @@ class PermissionsAutomationGroup(GuildOnlyGroup):
             await interaction.followup.send("📋 No role rules configured for this server.", ephemeral=True)
             return
 
-        embed = discord.Embed(title="⚙️ Automatic Role Assignment Rules", description=f"Found {len(rules)} rule(s)", color=discord.Color.blue())
+        def mention(rid):
+            role = interaction.guild.get_role(rid)
+            return role.mention if role else f"<@&{rid}> (deleted)"
+
+        blocks = []
         for rule in rules:
-            trigger = interaction.guild.get_role(rule['trigger_role_id'])
-            trigger_name = trigger.mention if trigger else f"<@&{rule['trigger_role_id']}> (deleted)"
-
-            add_roles = [(interaction.guild.get_role(rid).mention if interaction.guild.get_role(rid) else f"<@&{rid}> (deleted)") for rid in rule['roles_to_add']]
-            remove_roles = [(interaction.guild.get_role(rid).mention if interaction.guild.get_role(rid) else f"<@&{rid}> (deleted)") for rid in rule['roles_to_remove']]
-
-            value_parts = [f"**Trigger:** {trigger_name}"]
-            if add_roles:
-                value_parts.append(f"**Add:** {', '.join(add_roles)}")
-            if remove_roles:
-                value_parts.append(f"**Remove:** {', '.join(remove_roles)}")
-            embed.add_field(name=f"📌 {rule['rule_name']}", value="\n".join(value_parts), inline=False)
-
-        await interaction.followup.send(embed=embed, ephemeral=True)
+            parts = [f"📌 **{rule['rule_name']}**", f"Trigger: {mention(rule['trigger_role_id'])}"]
+            if rule['roles_to_add']:
+                parts.append("Add: " + ", ".join(mention(r) for r in rule['roles_to_add']))
+            if rule['roles_to_remove']:
+                parts.append("Remove: " + ", ".join(mention(r) for r in rule['roles_to_remove']))
+            blocks.append("\n".join(parts) + "\n")
+        for embed in build_line_report(blocks, title="⚙️ Automatic Role Assignment Rules", heading="Rules",
+                                       footer="When rules disagree about a role, removal wins.",
+                                       color=discord.Color.blue()):
+            await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(name="check_all", description="Check all members for auto-role rule compliance (read-only)")
     @app_commands.default_permissions(administrator=True)

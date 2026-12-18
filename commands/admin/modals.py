@@ -4,6 +4,10 @@ query languages, so they're better served by a paragraph text box."""
 import discord
 
 from database import db
+from utils.guild_roles import (
+    get_unverified_role, get_verification_category, get_verified_role,
+    set_unverified_role, set_verification_category, set_verified_role,
+)
 from utils.logger import logger
 from utils.interaction_helpers import require_bot_owner, require_guild, has_permission_or_owner
 
@@ -54,7 +58,7 @@ class CountingConfigModal(discord.ui.Modal, title="Configure Counting"):
         )
 
 
-class LevelSettingsModal(discord.ui.Modal, title="Configure Verification Roles"):
+class LevelSettingsModal(discord.ui.Modal, title="Configure Verification"):
     verified_role = discord.ui.Label(
         text="Verified Role (optional)",
         description="Leave empty to keep the current setting.",
@@ -65,33 +69,43 @@ class LevelSettingsModal(discord.ui.Modal, title="Configure Verification Roles")
         description="Leave empty to keep the current setting.",
         component=discord.ui.RoleSelect(min_values=0, max_values=1, required=False),
     )
+    verification_category = discord.ui.Label(
+        text="Verification Category (optional)",
+        description="Where verification tickets live; the unverified-kick sweep skips them.",
+        component=discord.ui.ChannelSelect(channel_types=[discord.ChannelType.category],
+                                           min_values=0, max_values=1, required=False),
+    )
 
-    def __init__(self, guild: discord.Guild, current_verified: str, current_unverified: str):
+    def __init__(self, guild: discord.Guild):
         super().__init__()
-        verified_role_obj = discord.utils.get(guild.roles, name=current_verified)
-        if verified_role_obj:
-            self.verified_role.component.default_values = [verified_role_obj]
-        unverified_role_obj = discord.utils.get(guild.roles, name=current_unverified)
-        if unverified_role_obj:
-            self.unverified_role.component.default_values = [unverified_role_obj]
+        for label, current in ((self.verified_role, get_verified_role(guild)),
+                               (self.unverified_role, get_unverified_role(guild)),
+                               (self.verification_category, get_verification_category(guild))):
+            if current:
+                label.component.default_values = [current]
 
     async def on_submit(self, interaction: discord.Interaction):
-        guild_id = interaction.guild.id
+        guild = interaction.guild
         verified = list(self.verified_role.component.values)
         if verified:
-            db.set_guild_setting(guild_id, "verified_role_name", verified[0].name)
-
+            set_verified_role(guild.id, verified[0])
         unverified = list(self.unverified_role.component.values)
         if unverified:
-            db.set_guild_setting(guild_id, "unverified_role_name", unverified[0].name)
+            set_unverified_role(guild.id, unverified[0])
+        category = list(self.verification_category.component.values)
+        if category:
+            set_verification_category(guild.id, category[0])
+        await interaction.response.send_message(verification_settings_text(guild, "✅ Updated verification settings"),
+                                                ephemeral=True)
 
-        current_verified = db.get_guild_setting(guild_id, "verified_role_name", "verified")
-        current_unverified = db.get_guild_setting(guild_id, "unverified_role_name", "unverified")
-        await interaction.response.send_message(
-            f"✅ Updated verification roles:\n"
-            f"• verified_role_name: `{current_verified}`\n• unverified_role_name: `{current_unverified}`",
-            ephemeral=True,
-        )
+
+def verification_settings_text(guild: discord.Guild, heading: str) -> str:
+    def show(obj, fallback):
+        return obj.mention if obj else f"not set ({fallback})"
+    return (f"{heading}:\n"
+            f"• Verified role: {show(get_verified_role(guild), 'pick one')}\n"
+            f"• Unverified role: {show(get_unverified_role(guild), 'pick one')}\n"
+            f"• Verification category: {show(get_verification_category(guild), 'tickets not excluded from kicks')}")
 
 
 class BanAuthorModal(discord.ui.Modal, title="Ban Author From Command"):
