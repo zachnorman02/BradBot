@@ -51,7 +51,7 @@ async def echo(interaction: discord.Interaction, message: str, allow_mentions: b
     date="Date in YYYY-MM-DD format (optional, defaults to today)",
     time="Time in 24hr (13:00) or 12hr (1 PM, 1:00 PM) format (optional, defaults to current time)",
     style="Display style for the timestamp",
-    timezone_offset="Hours behind UTC for the input time (e.g. -6 for CST, -4 for EDT, 1 for CET)",
+    timezone_offset="Hours from UTC for the input time (e.g. -6 for CST, -4 for EDT, 1 for CET)",
 )
 async def timestamp(interaction: discord.Interaction, date: str = None, time: str = None, style: TimestampStyle = None, timezone_offset: int = 0):
     """Creates a Discord timestamp that shows relative time and adapts to user's timezone."""

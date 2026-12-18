@@ -7,8 +7,8 @@ This page summarizes BradBot's slash commands and right-click "Apps" context men
 Five subgroups, mostly admin/owner-only:
 
 - **panels** — `settings_menu` / `settings_panel` (ephemeral vs. persistent server settings UI), `commands_menu` / `commands_panel` (ephemeral vs. persistent command-toggle UI).
-- **config** — `counting_config` (set/reset counting channel, optional 24h penalty role, starting number, or disable), `counting_set_number` (adjust the next expected number), `level_settings` (level-role naming, verified/unverified roles).
-- **tools** — `loadboosterroles` / `saveboosterrole` (manage saved booster-role data), `shiftrole` (nudge a role up/down one position), `kick_inactive_level` (kick members with a level role who've gone quiet), `mirror_add` / `mirror_remove` / `mirror_list` / `mirror_copy_existing` (message mirroring between channels), `assignlvl0`, `kickunverified`, `delete_role`.
+- **config** — `counting_config` (set/reset counting channel, optional 24h penalty role, starting number, or disable), `counting_set_number` (adjust the next expected number), `level_settings` (which roles count as verified/unverified).
+- **tools** — `loadboosterroles` / `saveboosterrole` (manage saved booster-role data), `shiftrole` (nudge a role up/down one position), `kick_inactive_level` (kick members with a level role who've gone quiet), `mirror_add` / `mirror_remove` / `mirror_list` / `mirror_copy_existing` (message mirroring between channels), `kickunverified`, `delete_role`.
 - **booster** (requires Manage Roles) — `exclude` / `include` / `list` — stop a specific role from ever being auto-detected as someone's booster role (useful when a role like Admin happens to have only one holder and would otherwise match the "one member" heuristic). `exclude` also purges any saved DB record already tracking that role as someone's booster role, so it can't later get recreated from stale data. `exclude_user` / `include_user` / `list_users` — stop the bot from auto-creating/restoring a role for a specific user when they boost (they can still get one via `/booster customize` or `/booster restore` if run manually).
 - **ops** — `sync` (force slash-command sync; text fallback `:resync`), `command_ban` / `command_unban` / `command_disable` / `command_enable` (per-user or per-server command gating), `sql` (bot owner only), `auditlog`, `tasklogs` (bot owner only).
 
@@ -26,7 +26,7 @@ Four subgroups plus a top-level `mute`:
 - **channel** — `access` (allow/deny one user), `restriction_set` / `restriction_remove` / `restriction_list` / `restriction_apply` (standing role-based rules), `visibility` (see what a user or role can/can't see).
 - **role** — `set` (add/remove one role), `temp` (timed role grant, auto-removed), `schedule` / `schedule_list` / `schedule_delete` (queue a future role change).
 - **conditional** — `configure` / `remove_config` / `list` / `list_eligible` / `set_eligibility` / `check` / `set_override` / `list_overrides` / `assign` / `bulk_check` — role grants gated on eligibility, with blocking/deferral overrides.
-- **automation** — `configure` / `remove` / `list` / `check_all` — trigger-role automation rules.
+- **automation** — `configure` / `remove` / `list` / `check_all` (read-only report) / `apply_all` (apply every rule to every member; dry run by default) — auto-role rules: when a member has any (or all) of a rule's trigger roles, add/remove roles, optionally taking added roles back once they no longer match. `configure` previews the rule in plain English before saving. If several rules disagree about a role, removal wins.
 - **deny** — `add` / `remove` / `check` / `list` / `log_set` / `log_test` / `log_clear` — permanently block a user from ever receiving a specific role.
 - **mute** — create/configure a server-wide mute role.
 
@@ -75,17 +75,6 @@ Rules-agreement tracking:
 ## Settings (`/settings menu`)
 
 - Opens a user-level settings UI. (No other top-level settings commands remain — booster/notification toggles live elsewhere or were retired.)
-
-## Starboard (`/starboard …`)
-
-- `set` (channel + emoji + threshold, incl. NSFW toggle), `list`, `delete`, `top` (most-starred messages for a board).
-
-**Apps (requires Manage Messages — hidden from the menu by default for anyone without it):**
-
-- **Force to Starboard** — post immediately, ignoring the threshold.
-- **Block from Starboard** / **Unblock from Starboard** — permanently exclude/re-allow a message.
-
-All three error immediately if the server has no starboard configured yet (`/starboard set` first).
 
 ## Utility (`/utility …`)
 

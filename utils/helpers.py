@@ -98,7 +98,8 @@ async def fix_amp_links(content: str) -> str:
     """
     # Pattern to match Google AMP URLs
     amp_pattern = re.compile(
-        r'https?://(?:www\.)?google\.[a-z]+/amp/s/([^\s<>()]+)',
+        # Stop at "||" so a closing Discord spoiler marker isn't swallowed.
+        r'https?://(?:www\.)?google\.[a-z]+/amp/s/((?:[^\s<>()|]|\|(?!\|))+)',
         re.IGNORECASE
     )
     

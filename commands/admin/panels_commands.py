@@ -21,23 +21,22 @@ class AdminPanelsGroup(GuildOnlyGroup):
     def __init__(self):
         super().__init__(name="panels", description="Interactive server settings panels")
 
-    @app_commands.command(name="settings_menu", description="Open server settings menu")
+    @app_commands.command(name="settings", description="Open the server settings menu, or post a persistent panel")
+    @app_commands.describe(persistent="Post a persistent panel in this channel instead of an ephemeral menu just for you")
     @app_commands.default_permissions(administrator=True)
-    async def settings_menu(self, interaction: discord.Interaction):
-        """Open interactive admin settings menu."""
-        try:
-            if not db.connection_pool:
-                db.init_pool()
-            view = AdminSettingsView(interaction.guild.id)
-            await interaction.response.send_message(embed=view.get_embed(), view=view, ephemeral=True)
-        except Exception as e:
-            logger.error(f"Error opening admin menu: {e}")
-            await send_error(interaction, "An error occurred while opening the admin menu.")
+    async def settings(self, interaction: discord.Interaction, persistent: bool = False):
+        """Open interactive admin settings menu, or create a persistent panel in the channel."""
+        if not persistent:
+            try:
+                if not db.connection_pool:
+                    db.init_pool()
+                view = AdminSettingsView(interaction.guild.id)
+                await interaction.response.send_message(embed=view.get_embed(), view=view, ephemeral=True)
+            except Exception as e:
+                logger.error(f"Error opening admin menu: {e}")
+                await send_error(interaction, "An error occurred while opening the admin menu.")
+            return
 
-    @app_commands.command(name="settings_panel", description="Create a persistent server settings panel in this channel")
-    @app_commands.default_permissions(administrator=True)
-    async def settings_panel(self, interaction: discord.Interaction):
-        """Create a persistent admin settings panel in the channel."""
         try:
             if not db.connection_pool:
                 db.init_pool()
@@ -61,21 +60,20 @@ class AdminPanelsGroup(GuildOnlyGroup):
             logger.error(f"Error creating admin panel: {e}")
             await send_error(interaction, "An error occurred while creating the admin panel.")
 
-    @app_commands.command(name="commands_menu", description="Open command toggles menu")
+    @app_commands.command(name="command_toggles", description="Open the command toggles menu, or post a persistent panel")
+    @app_commands.describe(persistent="Post a persistent panel in this channel instead of an ephemeral menu just for you")
     @app_commands.default_permissions(administrator=True)
-    async def commands_menu(self, interaction: discord.Interaction):
-        """Open interactive command toggle menu (echo/TTS)."""
-        try:
-            view = CommandToggleView(interaction.guild.id)
-            await interaction.response.send_message(embed=view.get_embed(), view=view, ephemeral=True)
-        except Exception as e:
-            logger.error(f"Error opening command toggle menu: {e}")
-            await send_error(interaction, "An error occurred while opening the command toggle menu.")
+    async def command_toggles(self, interaction: discord.Interaction, persistent: bool = False):
+        """Open interactive command toggle menu (echo/TTS), or create a persistent panel in the channel."""
+        if not persistent:
+            try:
+                view = CommandToggleView(interaction.guild.id)
+                await interaction.response.send_message(embed=view.get_embed(), view=view, ephemeral=True)
+            except Exception as e:
+                logger.error(f"Error opening command toggle menu: {e}")
+                await send_error(interaction, "An error occurred while opening the command toggle menu.")
+            return
 
-    @app_commands.command(name="commands_panel", description="Create a persistent command toggles panel in this channel")
-    @app_commands.default_permissions(administrator=True)
-    async def commands_panel(self, interaction: discord.Interaction):
-        """Create a persistent panel to toggle echo/TTS commands."""
         try:
             await interaction.response.defer(ephemeral=True)
 
@@ -99,4 +97,4 @@ class AdminPanelsGroup(GuildOnlyGroup):
             await interaction.followup.send("✅ Persistent command panel created! Administrators can toggle echo/TTS here.", ephemeral=True)
         except Exception as e:
             logger.error(f"Error creating command panel: {e}")
-            await error_response(interaction, e, context="commands_panel")
+            await error_response(interaction, e, context="command_toggles")

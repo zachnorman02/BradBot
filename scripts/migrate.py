@@ -1,1640 +1,357 @@
 """
-Database migration manager for BradBot
-Tracks and applies database schema changes automatically
+Database migrations for BradBot.
+
+How the schema gets built:
+
+  - An EMPTY schema is created straight from scripts/baseline_schema.sql:
+    production's actual structure, captured from its catalog (not replayed
+    from history). That baseline's version is recorded as applied.
+  - An EXISTING schema just gets whatever migrations in MIGRATIONS it
+    hasn't recorded yet.
+
+The old per-feature migrations (001-043) were folded into the baseline;
+they're in git history if they're ever needed. MIGRATIONS only holds
+steps that some live database still needs:
+
+  - 044 brings a database at migration 035 (production, as of Dec 2026)
+    up to the baseline. Once production has recorded 044, it can be
+    deleted too.
+  - Future migrations go after it, numbered 045+.
+
+When the baseline is moved forward (schema_tools.py dump-ddl, see the
+header of baseline_schema.sql), delete every migration it now covers.
 """
 import os
+import re
 import sys
-from datetime import datetime
+import time
 
 # Add parent directory to path so we can import database module
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from database import db
 
+BASELINE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'baseline_schema.sql')
+
+
 class Migration:
-    """Base class for database migrations"""
+    """One schema change. Write up() so it's safe to re-run (check before
+    changing), and keep each statement a single DDL (Aurora DSQL runs every
+    DDL in its own transaction)."""
 
     def __init__(self, version: str, description: str):
         self.version = version
         self.description = description
-        self.timestamp = datetime.now()
 
     def up(self):
-        """Apply the migration"""
         raise NotImplementedError
 
-    def down(self):
-        """Rollback the migration (optional)"""
-        pass
 
-
-def _column_exists(table: str, column: str) -> bool:
-    """Check live schema state rather than assume it matches this file's
-    migration history -- some tables have drifted from what's recorded here
-    (columns added/renamed out-of-band), so a plain RENAME COLUMN could
-    error on a database that's already been patched a different way."""
-    result = db.execute_query(
-        """
-        SELECT 1 FROM information_schema.columns
-        WHERE table_schema = 'main' AND table_name = %s AND column_name = %s
-        """,
-        (table, column),
-    )
-    return bool(result)
-
-
-# Migration: Initial Schema
-class Migration001(Migration):
-    def __init__(self):
-        super().__init__("001", "Initial schema - migration tracking and settings table")
-    
-    def up(self):
-        # Aurora DSQL doesn't support multiple DDL statements in one transaction
-        # Execute each CREATE statement separately
-        
-        # Migration tracking table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.schema_migrations (
-                version VARCHAR(10) PRIMARY KEY,
-                description TEXT,
-                applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        
-        # Settings table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.settings (
-                entity_type CHARACTER VARYING NOT NULL,
-                entity_id BIGINT NOT NULL,
-                guild_id BIGINT NOT NULL,
-                setting_name CHARACTER VARYING NOT NULL,
-                setting_value TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (entity_type, entity_id, guild_id, setting_name)
-            )
-        """, fetch=False)
-        
-        # Index for faster lookups
-        db.execute_query("""
-            CREATE INDEX ASYNC IF NOT EXISTS idx_settings_name ON app.settings(setting_name)
-        """, fetch=False)
-        
-        # Additional core tables (these were originally created via init methods)
-        # Adding them here so new local setups get all tables from migrations
-        
-        # Birthdays table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.birthdays (
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                year INTEGER,
-                month INTEGER NOT NULL,
-                day INTEGER,
-                last_announced DATE,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (guild_id, user_id)
-            )
-        """, fetch=False)
-        
-        # Starboard boards table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.starboard_boards (
-                id INTEGER PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                channel_id BIGINT NOT NULL,
-                emoji TEXT NOT NULL,
-                threshold INTEGER NOT NULL,
-                allow_nsfw BOOLEAN DEFAULT FALSE,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        
-        # Starboard posts table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.starboard_posts (
-                message_id BIGINT NOT NULL,
-                board_id INTEGER NOT NULL,
-                star_message_id BIGINT,
-                guild_id BIGINT NOT NULL,
-                channel_id BIGINT NOT NULL,
-                author_id BIGINT NOT NULL,
-                current_count INTEGER DEFAULT 0,
-                forced BOOLEAN DEFAULT FALSE,
-                blocked BOOLEAN DEFAULT FALSE,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (message_id, board_id)
-            )
-        """, fetch=False)
-        
-        # Counting configs table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.counting_configs (
-                guild_id BIGINT PRIMARY KEY,
-                channel_id BIGINT NOT NULL,
-                idiot_role_id BIGINT,
-                next_number INTEGER DEFAULT 1,
-                last_user_id BIGINT
-            )
-        """, fetch=False)
-        
-        # Counting penalties table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.counting_penalties (
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                penalty_end_at TIMESTAMP,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (guild_id, user_id)
-            )
-        """, fetch=False)
-        
-        # Echo logs table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.echo_logs (
-                id BIGINT PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                username TEXT NOT NULL,
-                channel_id BIGINT NOT NULL,
-                message_id BIGINT,
-                message TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        
-        # TTS logs table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.tts_logs (
-                id BIGINT PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                username TEXT NOT NULL,
-                channel_id BIGINT NOT NULL,
-                voice_channel_id BIGINT,
-                message_id BIGINT,
-                text TEXT NOT NULL,
-                voice TEXT,
-                engine TEXT,
-                language TEXT,
-                provider TEXT DEFAULT 'polly',
-                announce_author BOOLEAN DEFAULT FALSE,
-                post_text BOOLEAN DEFAULT TRUE,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        
-        # Command toggles table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.command_toggles (
-                guild_id BIGINT NOT NULL,
-                command TEXT NOT NULL,
-                enabled BOOLEAN DEFAULT TRUE,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (guild_id, command)
-            )
-        """, fetch=False)
-        
-        # Command bans table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.command_bans (
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                command TEXT NOT NULL,
-                reason TEXT,
-                banned_by BIGINT,
-                banned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (guild_id, user_id, command)
-            )
-        """, fetch=False)
-        
-        # Persistent panels table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.persistent_panels (
-                message_id BIGINT PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                channel_id BIGINT NOT NULL,
-                panel_type TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        
-        # Message audit logs table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.message_audit_logs (
-                id BIGINT PRIMARY KEY,
-                guild_id BIGINT,
-                channel_id BIGINT,
-                message_id BIGINT,
-                user_id BIGINT,
-                action TEXT,
-                old_content TEXT,
-                new_content TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        
-        # Alarms table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.alarms (
-                id TEXT PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                channel_id BIGINT,
-                user_id BIGINT NOT NULL,
-                message TEXT,
-                alarm_time TIMESTAMP NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        
-        # Scheduled roles table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.scheduled_roles (
-                id BIGINT PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                role_ids_to_add TEXT,
-                role_ids_to_remove TEXT,
-                run_at TIMESTAMP NOT NULL,
-                completed BOOLEAN DEFAULT FALSE,
-                created_by BIGINT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        
-        # Member activity table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.member_activity (
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                last_active_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (guild_id, user_id)
-            )
-        """, fetch=False)
-        
-        print(f"✅ Applied migration {self.version}: {self.description}")
-
-# Migration: Message Tracking
-class Migration002(Migration):
-    def __init__(self):
-        super().__init__("002", "Add message tracking for reply notifications")
-    
-    def up(self):
-        # Create message tracking table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.message_tracking (
-                message_id BIGINT PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                guild_id BIGINT NOT NULL,
-                original_url TEXT,
-                fixed_url TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        
-        # Create indexes separately
-        db.execute_query("""
-            CREATE INDEX ASYNC IF NOT EXISTS idx_message_tracking_user ON app.message_tracking(user_id)
-        """, fetch=False)
-        
-        db.execute_query("""
-            CREATE INDEX ASYNC IF NOT EXISTS idx_message_tracking_guild ON app.message_tracking(guild_id)
-        """, fetch=False)
-        
-        print(f"✅ Applied migration {self.version}: {self.description}")
-
-# Migration: Grant admin read access (legacy)
-class Migration003(Migration):
-    def __init__(self):
-        super().__init__("003", "Grant admin user read access to tables")
-    
-    def up(self):
-        print(f"✅ Applied migration {self.version}: {self.description}")
-
-# Migration: Clean up duplicate settings
-class Migration004(Migration):
-    def __init__(self):
-        super().__init__("004", "Clean up duplicate settings entries")
-    
-    def up(self):
-        # Delete older duplicate entries, keeping only the most recent for each user
-        db.execute_query("""
-            DELETE FROM app.settings
-            WHERE entity_type = 'user' 
-            AND setting_name = 'reply_notifications'
-            AND (entity_type, entity_id, guild_id, setting_name, updated_at) NOT IN (
-                SELECT entity_type, entity_id, guild_id, setting_name, MAX(updated_at)
-                FROM app.settings
-                WHERE entity_type = 'user' AND setting_name = 'reply_notifications'
-                GROUP BY entity_type, entity_id, guild_id, setting_name
-            )
-        """, fetch=False)
-        
-        print(f"✅ Applied migration {self.version}: {self.description}")
-
-# Add new migrations here as you need them
-# Example:
-class Migration005(Migration):
-    def __init__(self):
-        super().__init__("005", "Create booster_roles table for persistent booster role configurations")
-    
-    def up(self):
-        # Create booster_roles table
-        sql = """
-        CREATE TABLE IF NOT EXISTS app.booster_roles (
-            user_id BIGINT NOT NULL,
-            guild_id BIGINT NOT NULL,
-            role_id BIGINT NOT NULL,
-            role_name TEXT NOT NULL,
-            color_hex TEXT NOT NULL,
-            color_type TEXT NOT NULL DEFAULT 'solid',
-            icon_hash TEXT,
-            icon_data BYTEA,
-            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (user_id, guild_id)
-        );
-        """
-        db.execute_query(sql, fetch=False)
-        
-        # Create index on guild_id for faster lookups (Aurora DSQL requires ASYNC)
-        index_sql = """
-        CREATE INDEX ASYNC idx_booster_roles_guild 
-        ON app.booster_roles(guild_id);
-        """
-        try:
-            db.execute_query(index_sql, fetch=False)
-            print(f"   ℹ️  Index creation started asynchronously (may take a few moments to complete)")
-        except Exception as e:
-            # Index might already exist or be in progress
-            if "already exists" in str(e).lower() or "duplicate" in str(e).lower():
-                print(f"   ℹ️  Index already exists")
-            else:
-                print(f"   ⚠️  Could not create index: {e}")
-
-class Migration006(Migration):
-    def __init__(self):
-        super().__init__("006", "Rename settings to user_settings and create guild_settings table")
-    
-    def up(self):
-        # Rename settings table to user_settings
-        rename_sql = """
-        ALTER TABLE app.settings RENAME TO user_settings;
-        """
-        db.execute_query(rename_sql, fetch=False)
-        print(f"   ✅ Renamed settings table to user_settings")
-        
-        # Create guild_settings table
-        create_table_sql = """
-        CREATE TABLE IF NOT EXISTS app.guild_settings (
-            guild_id BIGINT NOT NULL,
-            setting_name CHARACTER VARYING NOT NULL,
-            setting_value TEXT,
-            created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            PRIMARY KEY (guild_id, setting_name)
-        );
-        """
-        db.execute_query(create_table_sql, fetch=False)
-        print(f"   ✅ Created guild_settings table")
-        
-        # Create index on guild_id for faster lookups
-        index_sql = """
-        CREATE INDEX ASYNC idx_guild_settings_guild 
-        ON app.guild_settings(guild_id);
-        """
-        try:
-            db.execute_query(index_sql, fetch=False)
-            print(f"   ℹ️  Index creation started asynchronously")
-        except Exception as e:
-            if "already exists" in str(e).lower() or "duplicate" in str(e).lower():
-                print(f"   ℹ️  Index already exists")
-            else:
-                print(f"   ⚠️  Could not create index: {e}")
-        
-        # Set default link_replacement setting to enabled for all existing guilds
-        # We'll do this via the bot's on_guild_join or on first use
-        print(f"   ℹ️  Guild setting 'link_replacement' defaults to enabled")
-
-class Migration007(Migration):
-    def __init__(self):
-        super().__init__("007", "Add secondary and tertiary color columns to booster_roles")
-    
-    def up(self):
-        # Add secondary_color_hex column
-        alter_secondary_sql = """
-        ALTER TABLE app.booster_roles 
-        ADD COLUMN IF NOT EXISTS secondary_color_hex TEXT;
-        """
-        db.execute_query(alter_secondary_sql, fetch=False)
-        print(f"   ✅ Added secondary_color_hex column")
-        
-        # Add tertiary_color_hex column
-        alter_tertiary_sql = """
-        ALTER TABLE app.booster_roles 
-        ADD COLUMN IF NOT EXISTS tertiary_color_hex TEXT;
-        """
-        db.execute_query(alter_tertiary_sql, fetch=False)
-        print(f"   ✅ Added tertiary_color_hex column")
-
-# Migration: Update color types based on actual color data
-class Migration008(Migration):
-    def __init__(self):
-        super().__init__("008", "Update color_type to gradient/holographic based on secondary/tertiary colors")
-    
-    def up(self):
-        # Update to 'gradient' if secondary_color_hex exists but not tertiary
-        update_gradient_sql = """
-        UPDATE app.booster_roles 
-        SET color_type = 'gradient'
-        WHERE secondary_color_hex IS NOT NULL 
-        AND (tertiary_color_hex IS NULL OR tertiary_color_hex = '')
-        AND color_type = 'solid';
-        """
-        db.execute_query(update_gradient_sql, fetch=False)
-        print(f"   ✅ Updated rows with secondary color to 'gradient'")
-        
-        # Update to 'holographic' if both secondary and tertiary exist
-        update_holographic_sql = """
-        UPDATE app.booster_roles 
-        SET color_type = 'holographic'
-        WHERE secondary_color_hex IS NOT NULL 
-        AND tertiary_color_hex IS NOT NULL 
-        AND tertiary_color_hex != ''
-        AND color_type != 'holographic';
-        """
-        db.execute_query(update_holographic_sql, fetch=False)
-        print(f"   ✅ Updated rows with tertiary color to 'holographic'")
-
-# Migration: Grant admin access to all tables (legacy)
-class Migration009(Migration):
-    def __init__(self):
-        super().__init__("009", "Grant admin SELECT access to all tables")
-    
-    def up(self):
-        print(f"   ✅ Granted admin SELECT access to all tables")
-
-# Migration: Create poll tables
-class Migration010(Migration):
-    def __init__(self):
-        super().__init__("010", "Create polls and poll_responses tables for text-response polls")
-    
-    def up(self):
-        # Create polls table (ID will be generated by application using MAX(id) + 1)
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.polls (
-                id INTEGER PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                channel_id BIGINT NOT NULL,
-                creator_id BIGINT NOT NULL,
-                question TEXT NOT NULL,
-                message_id BIGINT,
-                is_active BOOLEAN DEFAULT TRUE,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        print(f"   ✅ Created polls table")
-        
-        # Create poll_responses table (ID will be generated by application using MAX(id) + 1)
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.poll_responses (
-                id INTEGER PRIMARY KEY,
-                poll_id INTEGER NOT NULL,
-                user_id BIGINT NOT NULL,
-                username TEXT NOT NULL,
-                response_text TEXT NOT NULL,
-                submitted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(poll_id, user_id)
-            )
-        """, fetch=False)
-        print(f"   ✅ Created poll_responses table")
-        
-        # Create indexes for better query performance
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_polls_guild_active 
-                ON app.polls(guild_id, is_active)
-            """, fetch=False)
-            print(f"   ℹ️  Index creation started asynchronously for polls table")
-        except Exception as e:
-            if "already exists" in str(e).lower():
-                print(f"   ℹ️  Polls index already exists")
-            else:
-                print(f"   ⚠️  Could not create polls index: {e}")
-        
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_poll_responses_poll_id 
-                ON app.poll_responses(poll_id)
-            """, fetch=False)
-            print(f"   ℹ️  Index creation started asynchronously for poll_responses table")
-        except Exception as e:
-            if "already exists" in str(e).lower():
-                print(f"   ℹ️  Poll responses index already exists")
-            else:
-                print(f"   ⚠️  Could not create poll_responses index: {e}")
-        
-        print(f"   ✅ Created poll_responses table")
-
-# Migration: Add auto-close functionality to polls
-class Migration011(Migration):
-    def __init__(self):
-        super().__init__("011", "Add max_responses, close_at, show_responses, and public_results columns to polls")
-    
-    def up(self):
-        # Add max_responses column
-        db.execute_query("""
-            ALTER TABLE app.polls 
-            ADD COLUMN IF NOT EXISTS max_responses INTEGER
-        """, fetch=False)
-        print(f"   ✅ Added max_responses column to polls")
-        
-        # Add close_at column
-        db.execute_query("""
-            ALTER TABLE app.polls 
-            ADD COLUMN IF NOT EXISTS close_at TIMESTAMP
-        """, fetch=False)
-        print(f"   ✅ Added close_at column to polls")
-        
-        # Add show_responses column (whether to display responses in the poll embed)
-        db.execute_query("""
-            ALTER TABLE app.polls 
-            ADD COLUMN IF NOT EXISTS show_responses BOOLEAN
-        """, fetch=False)
-        print(f"   ✅ Added show_responses column to polls")
-        
-        # Set default value for existing rows
-        db.execute_query("""
-            UPDATE app.polls 
-            SET show_responses = FALSE 
-            WHERE show_responses IS NULL
-        """, fetch=False)
-        
-        # Add public_results column (whether anyone can view results or just creator+admins)
-        db.execute_query("""
-            ALTER TABLE app.polls 
-            ADD COLUMN IF NOT EXISTS public_results BOOLEAN
-        """, fetch=False)
-        print(f"   ✅ Added public_results column to polls")
-        
-        # Set default value for existing rows
-        db.execute_query("""
-            UPDATE app.polls 
-            SET public_results = TRUE 
-            WHERE public_results IS NULL
-        """, fetch=False)
-
-class Migration012(Migration):
-    def __init__(self):
-        super().__init__("012", "Add allow_multiple_responses column to polls")
-    
-    def up(self):
-        # Add allow_multiple_responses column
-        db.execute_query("""
-            ALTER TABLE app.polls 
-            ADD COLUMN IF NOT EXISTS allow_multiple_responses BOOLEAN
-        """, fetch=False)
-        print(f"   ✅ Added allow_multiple_responses column to polls")
-        
-        # Set default value for existing rows (allow multiple by default for backwards compatibility)
-        db.execute_query("""
-            UPDATE app.polls 
-            SET allow_multiple_responses = TRUE 
-            WHERE allow_multiple_responses IS NULL
-        """, fetch=False)
-
-class Migration013(Migration):
-    def __init__(self):
-        super().__init__("013", "Add reminders table")
-    
-    def up(self):
-        # Create reminders table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.reminders (
-                id INTEGER PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                guild_id BIGINT,
-                channel_id BIGINT,
-                message TEXT NOT NULL,
-                remind_at TIMESTAMP NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                is_sent BOOLEAN DEFAULT FALSE
-            )
-        """, fetch=False)
-        print(f"   ✅ Created reminders table")
-        
-        # Create index for efficient querying of pending reminders
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_reminders_pending 
-                ON app.reminders(remind_at, is_sent) 
-                WHERE is_sent = FALSE
-            """, fetch=False)
-            print(f"   ✅ Created index on reminders(remind_at, is_sent)")
-        except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
-
-class Migration014(Migration):
-    def __init__(self):
-        super().__init__("014", "Add timers table")
-    
-    def up(self):
-        # Create timers table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.timers (
-                id INTEGER PRIMARY KEY,
-                user_id BIGINT NOT NULL,
-                guild_id BIGINT NOT NULL,
-                channel_id BIGINT NOT NULL,
-                message_id BIGINT,
-                label TEXT,
-                end_time TIMESTAMP NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                is_complete BOOLEAN DEFAULT FALSE
-            )
-        """, fetch=False)
-        print(f"   ✅ Created timers table")
-        
-        # Create index for efficient querying of active timers
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_timers_active 
-                ON app.timers(is_complete, end_time) 
-                WHERE is_complete = FALSE
-            """, fetch=False)
-            print(f"   ✅ Created index on timers(is_complete, end_time)")
-        except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
-
-# Migration: Clean up non-booster roles
-class Migration015(Migration):
-    def __init__(self):
-        super().__init__("015", "Delete booster roles without icon hash (likely not real booster roles)")
-    
-    def up(self):
-        print(f"   🗑️  Deleting booster roles without icon hash...")
-        
-        # Delete roles that don't have an icon hash (likely permission roles, not booster roles)
-        db.execute_query("""
-            DELETE FROM app.booster_roles
-            WHERE icon_hash IS NULL
-        """, fetch=False)
-        
-        print(f"   ✅ Deleted non-booster roles from database")
-
-# Migration: Task execution log table
-class Migration016(Migration):
-    def __init__(self):
-        super().__init__("016", "Create task_logs table for tracking automated task execution")
-    
-    def up(self):
-        print(f"   📋 Creating task_logs table...")
-        
-        # Create task_logs table (no auto-increment, IDs generated in code)
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.task_logs (
-                id BIGINT PRIMARY KEY,
-                task_name VARCHAR(100) NOT NULL,
-                guild_id BIGINT,
-                started_at TIMESTAMP NOT NULL,
-                completed_at TIMESTAMP,
-                status VARCHAR(20) NOT NULL,
-                details TEXT,
-                error_message TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        print(f"   ✅ Created task_logs table")
-        
-        # Create indexes for efficient querying (without sort order - not supported)
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_task_logs_task_name 
-                ON app.task_logs(task_name, started_at)
-            """, fetch=False)
-            print(f"   ✅ Created index on task_logs(task_name, started_at)")
-            
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_task_logs_guild 
-                ON app.task_logs(guild_id, started_at)
-            """, fetch=False)
-            print(f"   ✅ Created index on task_logs(guild_id, started_at)")
-            
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_task_logs_status 
-                ON app.task_logs(status, started_at)
-            """, fetch=False)
-            print(f"   ✅ Created index on task_logs(status, started_at)")
-        except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
-
-# Admin access (legacy)
-class Migration017(Migration):
-    def __init__(self):
-        super().__init__("017", "Grant admin all privileges on all tables")
-    
-    def up(self):
-        print(f"   📋 Granting admin full access to all tables...")
-
-class Migration018(Migration):
-    def __init__(self):
-        super().__init__("018", "Create saved_emojis table for storing emojis and stickers")
-    
-    def up(self):
-        print(f"   📋 Creating saved_emojis table...")
-        
-        # Create saved_emojis table (supports both emojis and stickers)
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.saved_emojis (
-                id BIGINT PRIMARY KEY,
-                name VARCHAR(100) NOT NULL,
-                image_data BYTEA NOT NULL,
-                animated BOOLEAN DEFAULT FALSE,
-                is_sticker BOOLEAN DEFAULT FALSE,
-                sticker_description TEXT,
-                saved_by_user_id BIGINT NOT NULL,
-                saved_from_guild_id BIGINT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                notes TEXT
-            )
-        """, fetch=False)
-        print(f"   ✅ Created saved_emojis table")
-        
-        # Create index on name for searching
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_saved_emojis_name 
-                ON app.saved_emojis(name)
-            """, fetch=False)
-            print(f"   ✅ Created index on saved_emojis(name)")
-        except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
-
-class Migration019(Migration):
-    def __init__(self):
-        super().__init__("019", "Create conditional role assignment tables")
-    
-    def up(self):
-        print(f"   📋 Creating conditional role assignment tables...")
-        
-        # Create role configurations table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.conditional_role_configs (
-                guild_id BIGINT NOT NULL,
-                role_id BIGINT NOT NULL,
-                role_name VARCHAR(100),
-                blocking_role_ids TEXT,
-                deferral_role_ids TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY(guild_id, role_id)
-            )
-        """, fetch=False)
-        print(f"   ✅ Created conditional_role_configs table")
-        
-        # Create eligibility tracking table
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.conditional_role_eligibility (
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                role_id BIGINT NOT NULL,
-                eligible BOOLEAN DEFAULT TRUE,
-                marked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                marked_by_user_id BIGINT,
-                notes TEXT,
-                PRIMARY KEY (guild_id, user_id, role_id)
-            )
-        """, fetch=False)
-        print(f"   ✅ Created conditional_role_eligibility table")
-
-
-class Migration020(Migration):
-    """Add users who had roles removed to conditional_role_eligibility"""
-    
-    def __init__(self):
-        super().__init__("020", "Add manually removed users to eligibility and remove users who shouldn't be tracked")
-    
-    def up(self):
-        """Add users to conditional_role_eligibility and remove others"""
-        add_user_ids = [
-            1365353222973296741,
-            1070813316026478723,
-            894271255014940673,
-            657952912793927680
-        ]
-        delete_user_ids = [
-            512086807085711372
-        ]
-        guild_id = 1285083698500472853
-        role_id = 1383620483013935285
-        
-        for user_id in add_user_ids:
-            try:
-                query = """
-                INSERT INTO app.conditional_role_eligibility (guild_id, user_id, role_id, eligible, marked_at, notes)
-                VALUES (%s, %s, %s, TRUE, CURRENT_TIMESTAMP, 'Manually added - role was removed during deferral')
-                ON CONFLICT (guild_id, user_id, role_id) DO NOTHING
-                """
-                db.execute_query(query, (guild_id, user_id, role_id), fetch=False)
-                print(f"   ✅ Added user {user_id} to conditional_role_eligibility")
-            except Exception as e:
-                print(f"   ⚠️  Failed to add user {user_id}: {e}")
-        
-        for user_id in delete_user_ids:
-            try:
-                query = """
-                DELETE FROM app.conditional_role_eligibility
-                WHERE guild_id = %s AND user_id = %s AND role_id = %s
-                """
-                db.execute_query(query, (guild_id, user_id, role_id), fetch=False)
-                print(f"   ✅ Deleted user {user_id} from conditional_role_eligibility")
-            except Exception as e:
-                print(f"   ⚠️  Failed to delete user {user_id}: {e}")
-
-
-class Migration021(Migration):
-    """Delete the eligible column from conditional_role_eligibility"""
-    
-    def __init__(self):
-        super().__init__("021", "Remove eligible column from conditional_role_eligibility table")
-    
-    def up(self):
-        """Delete the eligible column since we track eligibility by presence in the table"""
-        try:
-            query = """
-            ALTER TABLE app.conditional_role_eligibility
-            DROP COLUMN eligible
-            """
-            db.execute_query(query, fetch=False)
-            print(f"   ✅ Deleted eligible column from conditional_role_eligibility")
-        except Exception as e:
-            print(f"   ⚠️  Failed to delete eligible column: {e}")
-
-
-class Migration022(Migration):
-    """Remove eligible column from conditional_role_eligibility (Aurora DSQL compatible)"""
-    
-    def __init__(self):
-        super().__init__("022", "Remove eligible column from conditional_role_eligibility table (table recreation)")
-    
-    def up(self):
-        """Delete the eligible column since we track eligibility by presence in the table"""
-        try:
-            # Aurora DSQL doesn't support DROP COLUMN, so we need to recreate the table
-            # Create new table without eligible column
-            db.execute_query("""
-                CREATE TABLE IF NOT EXISTS app.conditional_role_eligibility_new (
-                    guild_id BIGINT NOT NULL,
-                    user_id BIGINT NOT NULL,
-                    role_id BIGINT NOT NULL,
-                    marked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                    marked_by_user_id BIGINT,
-                    notes TEXT,
-                    PRIMARY KEY (guild_id, user_id, role_id)
-                )
-            """, fetch=False)
-            print(f"   ✅ Created new conditional_role_eligibility table structure")
-            
-            # Copy data from old table to new table
-            db.execute_query("""
-                INSERT INTO app.conditional_role_eligibility_new 
-                (guild_id, user_id, role_id, marked_at, marked_by_user_id, notes)
-                SELECT guild_id, user_id, role_id, marked_at, marked_by_user_id, notes
-                FROM app.conditional_role_eligibility
-            """, fetch=False)
-            print(f"   ✅ Migrated data to new table")
-            
-            # Drop old table
-            db.execute_query("""
-                DROP TABLE app.conditional_role_eligibility
-            """, fetch=False)
-            print(f"   ✅ Dropped old table")
-            
-            # Rename new table to original name
-            db.execute_query("""
-                ALTER TABLE app.conditional_role_eligibility_new 
-                RENAME TO conditional_role_eligibility
-            """, fetch=False)
-            print(f"   ✅ Renamed table - eligible column removed")
-            
-        except Exception as e:
-                print(f"   ⚠️  Failed to migrate table structure: {e}")
-
-
-class Migration023(Migration):
-    """Create role_rules table for verified role automation"""
-    
-    def __init__(self):
-        super().__init__("023", "Create role_rules table for verified role automation")
-    
-    def up(self):
-        """Create the role_rules table"""
-        print(f"   📋 Creating role_rules table...")
-        
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.role_rules (
-                id BIGINT PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                rule_name VARCHAR(100) NOT NULL,
-                trigger_role_id BIGINT NOT NULL,
-                roles_to_add TEXT,
-                roles_to_remove TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE(guild_id, rule_name)
-            )
-        """, fetch=False)
-        print(f"   ✅ Created role_rules table")
-        
-        # Create index for guild lookups
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_role_rules_guild 
-                ON app.role_rules(guild_id)
-            """, fetch=False)
-            print(f"   ✅ Created index on role_rules(guild_id)")
-        except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
-
-
-class Migration024(Migration):
-    """Create channel_restrictions table for role-based channel access control"""
-    
-    def __init__(self):
-        super().__init__("024", "Create channel_restrictions table for role-based channel access control")
-    
-    def up(self):
-        """Create the channel_restrictions table"""
-        print(f"   📋 Creating channel_restrictions table...")
-        
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.channel_restrictions (
-                guild_id BIGINT NOT NULL,
-                channel_id BIGINT NOT NULL,
-                blocking_role_id BIGINT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (guild_id, channel_id, blocking_role_id)
-            )
-        """, fetch=False)
-        print(f"   ✅ Created channel_restrictions table")
-        
-        # Create index for guild lookups
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_channel_restrictions_guild 
-                ON app.channel_restrictions(guild_id)
-            """, fetch=False)
-            print(f"   ✅ Created index on channel_restrictions(guild_id)")
-        except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
-
-
-class Migration025(Migration):
-    """Create message_mirrors and mirrored_messages tables for message mirroring"""
-    
-    def __init__(self):
-        super().__init__("025", "Create message_mirrors and mirrored_messages tables for message mirroring")
-    
-    def up(self):
-        """Create the message mirroring tables"""
-        print(f"   📋 Creating message_mirrors table...")
-        
-        # Message mirror configurations
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.message_mirrors (
-                guild_id BIGINT NOT NULL,
-                source_channel_id BIGINT NOT NULL,
-                target_channel_id BIGINT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (guild_id, source_channel_id, target_channel_id)
-            )
-        """, fetch=False)
-        print(f"   ✅ Created message_mirrors table")
-        
-        # Create indexes for guild and source channel lookups
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_message_mirrors_guild 
-                ON app.message_mirrors(guild_id)
-            """, fetch=False)
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_message_mirrors_source 
-                ON app.message_mirrors(source_channel_id)
-            """, fetch=False)
-            print(f"   ✅ Created indexes on message_mirrors")
-        except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
-
-
-class Migration026(Migration):
-    """Add mode column to channel_restrictions and backfill as 'block'."""
-
-    def __init__(self):
-        super().__init__("026", "Add mode column to channel_restrictions with default 'block'")
-
-    def up(self):
-        print("   📋 Adding mode column to channel_restrictions...")
-        # Some Aurora DSQL configs reject defaults in ALTER ADD; add without default, then normalize.
-        db.execute_query("""
-            ALTER TABLE app.channel_restrictions
-            ADD COLUMN IF NOT EXISTS mode VARCHAR(16)
-        """, fetch=False)
-        db.execute_query("""
-            UPDATE app.channel_restrictions
-            SET mode = 'block'
-            WHERE mode IS NULL OR mode = ''
-        """, fetch=False)
-        print("   ✅ Added/normalized mode column on channel_restrictions")
-        
-        print(f"   📋 Creating mirrored_messages table...")
-        
-        # Track individual mirrored messages
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.mirrored_messages (
-                original_message_id BIGINT NOT NULL,
-                original_channel_id BIGINT NOT NULL,
-                mirror_message_id BIGINT NOT NULL,
-                mirror_channel_id BIGINT NOT NULL,
-                guild_id BIGINT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (original_message_id, mirror_channel_id)
-            )
-        """, fetch=False)
-        print(f"   ✅ Created mirrored_messages table")
-        
-        # Create indexes for message lookups
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_mirrored_messages_original 
-                ON app.mirrored_messages(original_message_id)
-            """, fetch=False)
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_mirrored_messages_mirror 
-                ON app.mirrored_messages(mirror_message_id)
-            """, fetch=False)
-            print(f"   ✅ Created indexes on mirrored_messages")
-        except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
-
-
-class Migration027(Migration):
-    """Add rules_agreement table for tracking user agreement to rules messages"""
-
-    def __init__(self):
-        super().__init__("027", "Add rules_agreement table for reaction-based rules tracking")
-
-    def up(self):
-        print("   📋 Creating rules_agreement table...")
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.rules_agreement (
-                guild_id BIGINT PRIMARY KEY,
-                message_data TEXT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        print("   ✅ Created rules_agreement table")
-
-
-class Migration028(Migration):
-    """Create role_denies table for per-user role assignment blocks."""
-
-    def __init__(self):
-        super().__init__("028", "Create role_denies table for per-user role denies")
-
-    def up(self):
-        print("   📋 Creating role_denies table...")
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.role_denies (
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                role_id BIGINT NOT NULL,
-                created_by_user_id BIGINT,
-                notes TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (guild_id, user_id, role_id)
-            )
-        """, fetch=False)
-        print("   ✅ Created role_denies table")
-
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_role_denies_guild_user
-                ON app.role_denies(guild_id, user_id)
-            """, fetch=False)
-            print("   ✅ Created index on role_denies(guild_id, user_id)")
-        except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
-
-
-class Migration029(Migration):
-    """Create role_deny_attempt_logs table for auditing denied role opt-in attempts."""
-
-    def __init__(self):
-        super().__init__("029", "Create role_deny_attempt_logs table")
-
-    def up(self):
-        print("   📋 Creating role_deny_attempt_logs table...")
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.role_deny_attempt_logs (
-                id BIGINT PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                role_id BIGINT NOT NULL,
-                source VARCHAR(64) NOT NULL,
-                actor_user_id BIGINT,
-                notes TEXT,
-                attempted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        print("   ✅ Created role_deny_attempt_logs table")
-
-        try:
-            db.execute_query("""
-                CREATE INDEX ASYNC IF NOT EXISTS idx_role_deny_attempts_guild_time
-                ON app.role_deny_attempt_logs(guild_id, attempted_at)
-            """, fetch=False)
-            print("   ✅ Created index on role_deny_attempt_logs(guild_id, attempted_at)")
-        except Exception as e:
-            print(f"   ⚠️  Index creation queued: {e}")
-
-
-class Migration030(Migration):
-    """Add log_channel_id column to role_denies for per-deny channel logging."""
-
-    def __init__(self):
-        super().__init__("030", "Add log_channel_id to role_denies")
-
-    def up(self):
-        print("   📋 Adding log_channel_id to role_denies...")
-        db.execute_query("""
-            ALTER TABLE app.role_denies
-            ADD COLUMN IF NOT EXISTS log_channel_id BIGINT
-        """, fetch=False)
-        print("   ✅ Added log_channel_id column to role_denies")
-
-
-class Migration031(Migration):
-    """Add status/last_error columns to scheduled_roles, drop the dead
-    `completed` boolean once its data is folded into `status`.
-
-    database.py's scheduled-role methods (create_scheduled_role_change,
-    list_scheduled_role_changes, get_due_scheduled_role_changes,
-    mark_scheduled_role_status) read/write a `status` ('pending'/'completed'/
-    'failed') and `last_error` column that were never part of the original
-    scheduled_roles table definition -- it only ever had a `completed`
-    boolean. Without this, every one of those calls fails against a table
-    created from scratch. And once that boolean's one piece of information
-    (done or not) has been folded into `status`, nothing in the codebase
-    reads or writes `completed` ever again, so it comes out too.
-
-    Aurora DSQL doesn't support ALTER TABLE ... DROP COLUMN (see
-    Migration022, which hit exactly this and had to recreate
-    conditional_role_eligibility instead of dropping a column from it) --
-    so dropping `completed` uses that same recreate-the-table approach
-    rather than DROP COLUMN directly.
-    """
-
-    def __init__(self):
-        super().__init__("031", "Add status/last_error to scheduled_roles, drop completed (table recreation)")
-
-    def up(self):
-        if _column_exists("scheduled_roles", "status") and not _column_exists("scheduled_roles", "completed"):
-            print("   ℹ️ app.scheduled_roles already migrated, skipping")
-            return
-
-        print("   📋 Adding status/last_error columns to scheduled_roles...")
-        db.execute_query("""
-            ALTER TABLE app.scheduled_roles
-            ADD COLUMN IF NOT EXISTS status VARCHAR(20)
-        """, fetch=False)
-        db.execute_query("""
-            ALTER TABLE app.scheduled_roles
-            ADD COLUMN IF NOT EXISTS last_error TEXT
-        """, fetch=False)
-        db.execute_query("""
-            UPDATE app.scheduled_roles
-            SET status = CASE WHEN completed THEN 'completed' ELSE 'pending' END
-            WHERE status IS NULL
-        """, fetch=False)
-        print("   ✅ Added and backfilled status/last_error")
-
-        print("   📋 Recreating scheduled_roles without the completed column...")
-        db.execute_query("DROP TABLE IF EXISTS app.scheduled_roles_new", fetch=False)
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.scheduled_roles_new (
-                id BIGINT PRIMARY KEY,
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                role_ids_to_add TEXT,
-                role_ids_to_remove TEXT,
-                run_at TIMESTAMP NOT NULL,
-                created_by BIGINT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                status VARCHAR(20),
-                last_error TEXT
-            )
-        """, fetch=False)
-        db.execute_query("""
-            INSERT INTO app.scheduled_roles_new
-                (id, guild_id, user_id, role_ids_to_add, role_ids_to_remove, run_at, created_by, created_at, status, last_error)
-            SELECT id, guild_id, user_id, role_ids_to_add, role_ids_to_remove, run_at, created_by, created_at, status, last_error
-            FROM app.scheduled_roles
-        """, fetch=False)
-        db.execute_query("DROP TABLE app.scheduled_roles", fetch=False)
-        db.execute_query("ALTER TABLE app.scheduled_roles_new RENAME TO scheduled_roles", fetch=False)
-        print("   ✅ Recreated scheduled_roles without the completed column")
-
-
-class Migration032(Migration):
-    """Rename command_bans.banned_at to created_at (table recreation).
-
-    ban_user_for_command's INSERT writes a `created_at` column that was
-    never part of this table -- it was created as `banned_at`. Neither name
-    is ever read back (only `reason` is selected), so this is a pure rename
-    to match what the code already expects, not a behavior change.
-
-    No RENAME COLUMN anywhere in this file ever worked against Aurora
-    DSQL either (every prior rename in this history used the recreate-table
-    approach), so this uses the same pattern as Migration031/022 rather
-    than ALTER TABLE ... RENAME COLUMN.
-    """
-
-    def __init__(self):
-        super().__init__("032", "Rename command_bans.banned_at to created_at (table recreation)")
-
-    def up(self):
-        if _column_exists("command_bans", "created_at") and not _column_exists("command_bans", "banned_at"):
-            print("   ℹ️ app.command_bans already migrated, skipping")
-            return
-        if not _column_exists("command_bans", "banned_at"):
-            print("   ℹ️ app.command_bans.banned_at doesn't exist, nothing to rename")
-            return
-
-        print("   📋 Recreating command_bans with created_at instead of banned_at...")
-        db.execute_query("DROP TABLE IF EXISTS app.command_bans_new", fetch=False)
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.command_bans_new (
-                guild_id BIGINT NOT NULL,
-                user_id BIGINT NOT NULL,
-                command TEXT NOT NULL,
-                reason TEXT,
-                banned_by BIGINT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (guild_id, user_id, command)
-            )
-        """, fetch=False)
-        db.execute_query("""
-            INSERT INTO app.command_bans_new (guild_id, user_id, command, reason, banned_by, created_at)
-            SELECT guild_id, user_id, command, reason, banned_by, banned_at
-            FROM app.command_bans
-        """, fetch=False)
-        db.execute_query("DROP TABLE app.command_bans", fetch=False)
-        db.execute_query("ALTER TABLE app.command_bans_new RENAME TO command_bans", fetch=False)
-        print("   ✅ Recreated command_bans with created_at column")
-
-
-class Migration033(Migration):
-    """Add missing updated_at column to counting_configs.
-
-    update_counting_state and set_counting_number both SET updated_at on
-    every write, but the table was never given that column at all -- every
-    successful or failed count submission has been failing this call.
-
-    Some Aurora DSQL configs reject a DEFAULT in ALTER TABLE ADD COLUMN
-    (see Migration026) -- add it bare, then backfill with an UPDATE.
-    """
-
-    def __init__(self):
-        super().__init__("033", "Add updated_at to counting_configs")
-
-    def up(self):
-        print("   📋 Adding updated_at to counting_configs...")
-        db.execute_query("""
-            ALTER TABLE app.counting_configs
-            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP
-        """, fetch=False)
-        db.execute_query("""
-            UPDATE app.counting_configs
-            SET updated_at = CURRENT_TIMESTAMP
-            WHERE updated_at IS NULL
-        """, fetch=False)
-        print("   ✅ Added and backfilled updated_at column on counting_configs")
-
-
-class Migration035(Migration):
-    """Rename message_audit_logs.action to event_type (table recreation).
-
-    log_message_edit/log_message_delete both insert into `event_type`, but
-    the table was created with `action`. `action` is never referenced
-    anywhere, so this is a pure rename -- via the same recreate-table
-    approach as Migration032, not ALTER TABLE ... RENAME COLUMN.
-    """
-
-    def __init__(self):
-        super().__init__("035", "Rename message_audit_logs.action to event_type (table recreation)")
-
-    def up(self):
-        if _column_exists("message_audit_logs", "event_type") and not _column_exists("message_audit_logs", "action"):
-            print("   ℹ️ app.message_audit_logs already migrated, skipping")
-            return
-        if not _column_exists("message_audit_logs", "action"):
-            print("   ℹ️ app.message_audit_logs.action doesn't exist, nothing to rename")
-            return
-
-        print("   📋 Recreating message_audit_logs with event_type instead of action...")
-        db.execute_query("DROP TABLE IF EXISTS app.message_audit_logs_new", fetch=False)
-        db.execute_query("""
-            CREATE TABLE IF NOT EXISTS app.message_audit_logs_new (
-                id BIGINT PRIMARY KEY,
-                guild_id BIGINT,
-                channel_id BIGINT,
-                message_id BIGINT,
-                user_id BIGINT,
-                event_type TEXT,
-                old_content TEXT,
-                new_content TEXT,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-            )
-        """, fetch=False)
-        db.execute_query("""
-            INSERT INTO app.message_audit_logs_new
-                (id, guild_id, channel_id, message_id, user_id, event_type, old_content, new_content, created_at)
-            SELECT id, guild_id, channel_id, message_id, user_id, action, old_content, new_content, created_at
-            FROM app.message_audit_logs
-        """, fetch=False)
-        db.execute_query("DROP TABLE app.message_audit_logs", fetch=False)
-        db.execute_query("ALTER TABLE app.message_audit_logs_new RENAME TO message_audit_logs", fetch=False)
-        print("   ✅ Recreated message_audit_logs with event_type column")
-
-
-class Migration036(Migration):
-    """Retire counting_penalties -- folded into the generic scheduled_roles
-    system. Counting penalties were always just "add a role now, remove it
-    later", the exact thing /permissions role temp already does generically
-    via scheduled_roles; core/counting.py's _apply_penalty now creates a
-    scheduled_roles row the same way instead of its own table, and
-    core/tasks.py's scheduled_role_check sweep (plus an on-demand check on
-    the penalized member's next message) handles the removal. This folds
-    any existing counting_penalties rows into equivalent scheduled_roles
-    entries before dropping the table, so an in-progress penalty isn't lost.
-    """
-
-    def __init__(self):
-        super().__init__("036", "Fold counting_penalties into scheduled_roles, then drop it")
-
-    def up(self):
-        import time
-
-        exists = db.execute_query("""
-            SELECT 1 FROM information_schema.tables
-            WHERE table_schema = 'main' AND table_name = 'counting_penalties'
-        """)
-        if not exists:
-            print("   ℹ️ app.counting_penalties doesn't exist, nothing to migrate")
-            return
-
-        if _column_exists("counting_penalties", "expires_at"):
-            expiry_col = "expires_at"
-        elif _column_exists("counting_penalties", "penalty_end_at"):
-            expiry_col = "penalty_end_at"
+# --------------------------------------------------------------------------
+# Baseline
+# --------------------------------------------------------------------------
+
+def load_baseline():
+    """(version, [statements]) from baseline_schema.sql."""
+    version = None
+    body = []
+    with open(BASELINE_FILE) as f:
+        for line in f:
+            if line.startswith('-- baseline-version:'):
+                version = line.split(':', 1)[1].strip()
+            elif not line.startswith('--'):
+                body.append(line)
+    if not version:
+        raise RuntimeError(f"{BASELINE_FILE} has no '-- baseline-version:' line")
+    statements = [s.strip() for s in ''.join(body).split(';') if s.strip()]
+    return version, statements
+
+
+def baseline_statement(kind: str, name: str) -> str:
+    """The baseline's CREATE TABLE for table `name` (kind='table') or
+    CREATE INDEX for index `name` (kind='index')."""
+    _, statements = load_baseline()
+    pattern = {
+        'table': rf'^CREATE TABLE app\.{re.escape(name)} \(',
+        'index': rf'^CREATE (UNIQUE )?INDEX ASYNC IF NOT EXISTS {re.escape(name)} ON ',
+    }[kind]
+    for statement in statements:
+        if re.match(pattern, statement):
+            return statement
+    raise KeyError(f"baseline has no {kind} {name!r}")
+
+
+def apply_baseline():
+    version, statements = load_baseline()
+    print(f"📦 Empty schema: creating it from the baseline (production's structure as of {version})...")
+    for statement in statements:
+        if 'INDEX ASYNC' in statement:
+            create_index(statement)
         else:
-            expiry_col = None
-
-        if expiry_col is None:
-            print("   ⚠️ app.counting_penalties has neither expires_at nor penalty_end_at, skipping data migration")
-        else:
-            rows = db.execute_query(f"SELECT guild_id, user_id, {expiry_col} FROM app.counting_penalties") or []
-            print(f"   📋 Migrating {len(rows)} counting_penalties row(s) to scheduled_roles...")
-            for guild_id, user_id, expires_at in rows:
-                config_row = db.execute_query(
-                    "SELECT idiot_role_id FROM app.counting_configs WHERE guild_id = %s",
-                    (guild_id,),
-                )
-                role_id = config_row[0][0] if config_row and config_row[0][0] else None
-                if not role_id:
-                    print(f"   ⚠️ No idiot_role_id configured for guild {guild_id}, skipping penalty for user {user_id}")
-                    continue
-                sched_id = int(time.time() * 1_000_000)
-                db.execute_query(
-                    """
-                    INSERT INTO app.scheduled_roles
-                    (id, guild_id, user_id, role_ids_to_add, role_ids_to_remove, run_at, created_by, status)
-                    VALUES (%s, %s, %s, '', %s, %s, NULL, 'pending')
-                    """,
-                    (sched_id, guild_id, user_id, str(role_id), expires_at),
-                    fetch=False,
-                )
-            print("   ✅ Migrated counting_penalties rows to scheduled_roles")
-
-        print("   📋 Dropping counting_penalties table...")
-        db.execute_query("DROP TABLE IF EXISTS app.counting_penalties", fetch=False)
-        print("   ✅ Dropped counting_penalties table")
+            run(statement)
+    db.execute_query(
+        "INSERT INTO app.schema_migrations (version, description) VALUES (%s, %s)",
+        (version, 'Baseline (scripts/baseline_schema.sql)'), fetch=False)
+    tables = sum(1 for s in statements if s.startswith('CREATE TABLE'))
+    print(f"   ✅ Created {tables} tables from the baseline")
 
 
-# List of all migrations in order
+# --------------------------------------------------------------------------
+# Helpers for migrations
+# --------------------------------------------------------------------------
+
+# Aurora DSQL uses optimistic concurrency: a statement can fail with
+# SQLSTATE 40001 (OC000/OC001) if something else touched the same objects,
+# e.g. right after an async index build updates the catalog. Retrying the
+# same statement is the documented fix.
+RETRY_ATTEMPTS = 4
+
+
+def run(statement: str, params: tuple = None, fetch: bool = False):
+    """Run one statement, retrying DSQL concurrency conflicts. fetch=True
+    returns its rows, or None if it produced no result set."""
+    for attempt in range(1, RETRY_ATTEMPTS + 1):
+        try:
+            if fetch:
+                return db.execute_optional(statement, params)
+            return db.execute_query(statement, params, fetch=False)
+        except Exception as e:
+            if getattr(e, 'pgcode', None) != '40001' or attempt == RETRY_ATTEMPTS:
+                raise
+            wait = 2 ** attempt
+            print(f"   ↻ concurrency conflict, retrying in {wait}s ({str(e).strip().splitlines()[0]})")
+            time.sleep(wait)
+
+
+def create_index(statement: str):
+    """Create an index and, on Aurora DSQL, wait for its async build to
+    finish before going on, so the next DDL doesn't collide with the
+    catalog update at the end of the build. Raises if the build fails."""
+    if db.dialect != 'dsql':
+        run(statement)
+        return
+    rows = run(statement, fetch=True)
+    job_id = rows[0][0] if rows else None
+    if not job_id:
+        return  # IF NOT EXISTS matched: nothing was built
+    ok = run("SELECT sys.wait_for_job(%s)", (job_id,), fetch=True)
+    if not (ok and ok[0][0]):
+        details = run("SELECT status, details FROM sys.jobs WHERE job_id = %s", (job_id,), fetch=True)
+        raise RuntimeError(f"index build job {job_id} failed: {details}")
+
+def table_exists(table: str) -> bool:
+    return bool(db.execute_query(
+        "SELECT 1 FROM information_schema.tables WHERE table_schema = 'app' AND table_name = %s",
+        (table,)))
+
+
+def column_exists(table: str, column: str) -> bool:
+    return bool(db.execute_query(
+        "SELECT 1 FROM information_schema.columns "
+        "WHERE table_schema = 'app' AND table_name = %s AND column_name = %s",
+        (table, column)))
+
+
+def index_exists(name: str) -> bool:
+    return bool(db.execute_query(
+        "SELECT 1 FROM pg_indexes WHERE schemaname = 'app' AND indexname = %s", (name,)))
+
+
+def add_column(table: str, column: str, col_type: str):
+    """Add a column if it's missing. No DEFAULT: Aurora DSQL rejects one in
+    ALTER TABLE ADD COLUMN, so backfill separately if needed."""
+    if not column_exists(table, column):
+        print(f"   📋 Adding app.{table}.{column}")
+        run(f"ALTER TABLE app.{table} ADD COLUMN {column} {col_type}")
+
+
+def create_table_from_baseline(table: str):
+    """Create a table exactly as the baseline defines it, if it's missing."""
+    if not table_exists(table):
+        print(f"   📋 Creating app.{table}")
+        run(baseline_statement('table', table))
+
+
+def create_index_from_baseline(name: str):
+    if not index_exists(name):
+        print(f"   📋 Creating index {name}")
+        create_index(baseline_statement('index', name))
+
+
+def drop_table(table: str, allow_rows: bool = False):
+    """Drop a table if it exists. Unless allow_rows, refuse (and fail the
+    migration) if it still has rows, rather than silently deleting data."""
+    if not table_exists(table):
+        return
+    if not allow_rows:
+        rows = db.execute_query(f"SELECT COUNT(*) FROM app.{table}")[0][0]
+        if rows:
+            raise RuntimeError(f"app.{table} still has {rows} row(s); refusing to drop it")
+    print(f"   📋 Dropping app.{table}")
+    run(f"DROP TABLE app.{table}")
+
+
+# --------------------------------------------------------------------------
+# Migrations
+# --------------------------------------------------------------------------
+
+class Migration044(Migration):
+    """Bring a database at migration 035 (production) up to the baseline.
+
+    Replaces the old 036-044, which production never ran. Every step checks
+    first, so it's safe on a database that already has some of them (e.g. a
+    local one that ran the old migrations). New tables and indexes are
+    created from the baseline's own statements, so they come out identical.
+    tests/test_baseline.py checks that production's 035 structure plus this
+    equals the baseline exactly.
+    """
+
+    def __init__(self):
+        super().__init__("044", "Bring a migration-035 database up to the baseline")
+
+    def up(self):
+        # Removed features: counting penalties (now scheduled_roles),
+        # message edit/delete logging, starboard.
+        drop_table("counting_penalties")
+        drop_table("message_audit_logs", allow_rows=True)  # logging data, deliberately discarded
+        drop_table("starboard_posts")
+        drop_table("starboard_boards")
+
+        # role_rules.enabled: configure disables superseded rules instead of
+        # overwriting them; existing rules are all active.
+        add_column("role_rules", "enabled", "BOOLEAN")
+        run("UPDATE app.role_rules SET enabled = TRUE WHERE enabled IS NULL")
+
+        # role_rules with several trigger roles and two options. trigger_role_ids
+        # is backfilled from trigger_role_id, which is kept and always holds
+        # the first trigger, so code that only knows trigger_role_id still
+        # sees a valid rule. match_all: needs every trigger, not just one.
+        # undo_when_unmatched: added roles are taken back once the member no
+        # longer matches. Existing rules: one trigger, match any, no undo.
+        add_column("role_rules", "trigger_role_ids", "TEXT")
+        add_column("role_rules", "match_all", "BOOLEAN")
+        add_column("role_rules", "undo_when_unmatched", "BOOLEAN")
+        run("UPDATE app.role_rules SET trigger_role_ids = CAST(trigger_role_id AS TEXT) "
+            "WHERE trigger_role_ids IS NULL OR trigger_role_ids = ''")
+        run("UPDATE app.role_rules SET match_all = FALSE WHERE match_all IS NULL")
+        run("UPDATE app.role_rules SET undo_when_unmatched = FALSE WHERE undo_when_unmatched IS NULL")
+
+        # Rules agreement persisted per user (with left_at for members who
+        # left), departure role snapshots, and the sticky-role allow-list.
+        create_table_from_baseline("rules_agreement_log")
+        add_column("rules_agreement_log", "left_at", "TIMESTAMP")
+        create_table_from_baseline("member_departure_roles")
+        create_table_from_baseline("verify_sticky_roles")
+
+        # Indexes: DSQL never supported the old partial reminder/timer
+        # indexes, and production never got the task_logs ones. The last
+        # three serve queries run on a timer against tables that only grow:
+        # due scheduled role changes (every 30s), polls past their close time
+        # (every 60s), and the unfiltered "latest task logs" view.
+        for name in ("idx_reminders_pending", "idx_timers_active"):
+            if index_exists(name):
+                print(f"   📋 Dropping partial index {name}")
+                run(f"DROP INDEX app.{name}")
+        for name in ("idx_reminders_due", "idx_timers_due", "idx_task_logs_task_name",
+                     "idx_task_logs_guild", "idx_task_logs_status", "idx_task_logs_started",
+                     "idx_scheduled_roles_due", "idx_polls_due"):
+            create_index_from_baseline(name)
+        print("   ✅ Up to the baseline")
+
+
 MIGRATIONS = [
-    Migration001(),
-    Migration002(),
-    Migration004(),  # Clean up duplicate settings
-    Migration005(),  # Booster roles table
-    Migration006(),  # Rename to user_settings and add guild_settings
-    Migration007(),  # Add secondary and tertiary color columns
-    Migration008(),  # Update color_type based on color data
-    Migration010(),  # Poll tables
-    Migration011(),  # Add auto-close functionality to polls
-    Migration012(),  # Add allow_multiple_responses to polls
-    Migration013(),  # Add reminders table
-    Migration014(),  # Add timers table
-    Migration015(),  # Clean up non-booster roles
-    Migration016(),  # Task execution log
-    Migration017(),  # Role assignment rules
-    Migration018(),  # Saved emojis table
-    Migration019(),  # Conditional role assignment tables
-    Migration020(),  # Add manually removed users to eligibility
-    Migration021(),  # Attempt to remove eligible column
-    Migration022(),  # Remove eligible column from conditional_role_eligibility
-    Migration023(),  # Create role_rules table
-    Migration024(),  # Create channel_restrictions table
-    Migration025(),  # Create message_mirrors and mirrored_messages tables
-    Migration026(),  # Add mode column to channel_restrictions
-    Migration027(),  # Add rules_agreement table
-    Migration028(),  # Add role_denies table
-    Migration029(),  # Add role_deny_attempt_logs table
-    Migration030(),  # Add per-deny log channel target
-    Migration031(),  # Add status/last_error columns to scheduled_roles
-    Migration032(),  # Rename command_bans.banned_at to created_at
-    Migration033(),  # Add updated_at to counting_configs
-    # 034 (rename counting_penalties.penalty_end_at -> expires_at) was
-    # dropped: it's redundant now that 036 checks both column names itself
-    # before folding and dropping the whole table anyway.
-    Migration035(),  # Rename message_audit_logs.action to event_type
-    # 036 (fold counting_penalties into scheduled_roles, then drop it) is
-    # disabled for now -- the role running migrations doesn't own that
-    # table and DROP TABLE needs ownership same as ALTER. Not required for
-    # the bot to run (nothing reads/writes counting_penalties anymore
-    # either way); re-enable once that table's ownership is sorted out.
-    # Migration036(),
+    Migration044(),
 ]
 
+# A non-empty schema must be at least this far along for MIGRATIONS to work.
+OLDEST_SUPPORTED = "035"
+
+
+# --------------------------------------------------------------------------
+# Runner
+# --------------------------------------------------------------------------
+
 def get_applied_migrations():
-    """Get list of already applied migration versions"""
     try:
-        result = db.execute_query(
-            "SELECT version FROM app.schema_migrations ORDER BY version"
-        )
-        return [row[0] for row in result]
+        return [r[0] for r in db.execute_query("SELECT version FROM app.schema_migrations ORDER BY version")]
     except Exception:
-        # Table doesn't exist yet, return empty list
         return []
 
-def _ensure_table_ownership():
-    """Make sure the connecting role owns every table in schema main before
-    attempting any migration.
 
-    app.py's on_ready does `GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA
-    main TO admin` on every bot startup, but a GRANT only covers row-level
-    operations (SELECT/INSERT/UPDATE/DELETE) -- it does not make the
-    grantee the table's *owner*, which is specifically what ALTER TABLE /
-    DROP TABLE require. Tables created under a different connection/role
-    than whichever one runs migrations (e.g. counting_configs, created
-    well before this became a concern) never got that ownership, so a
-    migration touching them fails with "must be owner of table X" even
-    though normal bot queries against them work fine. GRANT's own
-    "ON ALL TABLES IN SCHEMA" has no OWNER TO equivalent, so this walks
-    every table individually -- run every migration pass so any
-    newly-created table is covered automatically next time too, not just
-    whatever happened to exist when this was written.
-
-    Targets CURRENT_USER (whoever this connection actually is), not a
-    hardcoded role name -- a guessed name is pointless anyway, since
-    reassigning a table's ownership requires the executing role to already
-    own it (or be superuser) regardless of what the new owner is called.
-    If that's not true for this connection, this can only report which
-    tables are still misowned, not fix them -- see the printed message.
-    """
-    current_user_row = db.execute_query("SELECT current_user")
-    current_user = current_user_row[0][0] if current_user_row else None
-    print(f"   Connected as: {current_user!r}")
-
-    tables = db.execute_query(
-        "SELECT table_name FROM information_schema.tables WHERE table_schema = 'main'"
-    ) or []
-    failed = []
-    for (table_name,) in tables:
-        try:
-            # Target whoever is actually connected, not a guessed/hardcoded
-            # role name -- "ourselves", not "admin" specifically.
-            db.execute_query(f"ALTER TABLE app.{table_name} OWNER TO {current_user}", fetch=False)
-        except Exception as e:
-            failed.append(table_name)
-            print(f"   ⚠️ Could not claim ownership of app.{table_name}: {e}")
-
-    if failed:
-        print(
-            f"   ⚠️ {len(failed)} table(s) still not owned by {current_user!r}: {', '.join(failed)}. "
-            f"This means {current_user!r} isn't a superuser/doesn't already own them, so it can't "
-            f"reassign ownership to itself -- that has to be done once by whichever role *does* "
-            f"currently own them (or a true DB admin), e.g.: "
-            f"ALTER TABLE app.<table> OWNER TO {current_user};"
-        )
+def _schema_is_empty():
+    rows = db.execute_query("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'app'")
+    return not rows or rows[0][0] == 0
 
 
 def apply_migrations():
-    """Apply all pending migrations"""
     print("🔄 Checking for pending migrations...")
-
-    # Initialize database connection
     db.init_pool()
 
-    print("🔑 Ensuring table ownership before migrating...")
-    _ensure_table_ownership()
+    if db.dialect == 'postgres':
+        # On Aurora DSQL an admin creates schemas; locally we can.
+        db.execute_query("CREATE SCHEMA IF NOT EXISTS app", fetch=False)
 
-    # Get applied migrations
+    if _schema_is_empty():
+        apply_baseline()
+
     applied = get_applied_migrations()
-    print(f"   Already applied: {len(applied)} migration(s)")
-    
-    # Apply pending migrations
-    pending_count = 0
-    for migration in MIGRATIONS:
-        if migration.version not in applied:
-            print(f"   Applying migration {migration.version}: {migration.description}")
-            try:
-                # Apply migration
-                migration.up()
-                
-                # Record migration
-                db.execute_query(
-                    "INSERT INTO app.schema_migrations (version, description) VALUES (%s, %s)",
-                    (migration.version, migration.description),
-                    fetch=False
-                )
-                pending_count += 1
-            except Exception as e:
-                print(f"   ❌ Error applying migration {migration.version}: {e}")
-                raise
-    
-    if pending_count == 0:
-        print("✅ Database is up to date")
-    else:
-        print(f"✅ Applied {pending_count} migration(s) successfully")
-    
-    return pending_count
+    if not applied or max(applied) < OLDEST_SUPPORTED:
+        raise RuntimeError(
+            f"This schema is older than migration {OLDEST_SUPPORTED} (applied: {max(applied) if applied else 'none'}), "
+            "which these migrations can't upgrade. For a local database, drop the schema and run this "
+            "again to rebuild it from the baseline.")
+    print(f"   Already applied: {len(applied)} migration(s), latest {max(applied)}")
 
-def rollback_migration(version: str):
-    """Rollback a specific migration (if down() is implemented)"""
-    for migration in MIGRATIONS:
-        if migration.version == version:
-            print(f"Rolling back migration {version}...")
-            migration.down()
-            db.execute_query(
-                "DELETE FROM app.schema_migrations WHERE version = %s",
-                (version,),
-                fetch=False
-            )
-            print(f"✅ Rolled back migration {version}")
-            return
-    print(f"❌ Migration {version} not found")
+    pending = [m for m in MIGRATIONS if m.version not in applied and m.version > max(applied)]
+    for migration in pending:
+        print(f"   Applying migration {migration.version}: {migration.description}")
+        try:
+            migration.up()
+        except Exception as e:
+            print(f"   ❌ Error applying migration {migration.version}: {e}")
+            raise
+        run(
+            "INSERT INTO app.schema_migrations (version, description) VALUES (%s, %s)",
+            (migration.version, migration.description))
+
+    # Tables the bot creates are owned by it; admin (not a superuser on
+    # DSQL) needs an explicit grant to see them.
+    for attempt in range(1, RETRY_ATTEMPTS + 1):
+        try:
+            if db.grant_admin_access():
+                print("🔑 Granted admin access to all tables")
+            break
+        except Exception as e:
+            if getattr(e, 'pgcode', None) == '40001' and attempt < RETRY_ATTEMPTS:
+                time.sleep(2 ** attempt)
+                continue
+            print(f"   ⚠️ Could not grant admin access: {e}")
+            break
+
+    if pending:
+        print(f"✅ Applied {len(pending)} migration(s) successfully")
+    else:
+        print("✅ Database is up to date")
+    return len(pending)
+
 
 def list_migrations():
-    """List all migrations and their status"""
     db.init_pool()
     applied = get_applied_migrations()
-    
-    print("\n📋 Migration Status:")
-    print("-" * 70)
-    print(f"{'Version':<10} {'Status':<15} {'Description'}")
-    print("-" * 70)
-    
-    for migration in MIGRATIONS:
-        status = "✅ Applied" if migration.version in applied else "⏳ Pending"
-        print(f"{migration.version:<10} {status:<15} {migration.description}")
-    
-    print("-" * 70)
-    print(f"Total: {len(MIGRATIONS)} migrations, {len(applied)} applied, {len(MIGRATIONS) - len(applied)} pending\n")
+    baseline, _ = load_baseline()
+    print(f"\nBaseline: {baseline}   Applied: {', '.join(applied) or 'none'}")
+    for m in MIGRATIONS:
+        status = "applied" if m.version in applied or (applied and m.version <= max(applied)) else "pending"
+        print(f"  {m.version}  {status:<8} {m.description}")
+    print()
+
 
 if __name__ == "__main__":
-    import sys
-    
-    if len(sys.argv) > 1:
-        command = sys.argv[1]
-        
-        if command == "list":
-            list_migrations()
-        elif command == "migrate":
-            apply_migrations()
-        elif command == "rollback" and len(sys.argv) > 2:
-            version = sys.argv[2]
-            rollback_migration(version)
-        else:
-            print("Usage:")
-            print("  python migrate.py list       - List all migrations")
-            print("  python migrate.py migrate    - Apply pending migrations")
-            print("  python migrate.py rollback <version> - Rollback a migration")
-    else:
-        # Default: apply migrations
+    command = sys.argv[1] if len(sys.argv) > 1 else "migrate"
+    if command == "list":
+        list_migrations()
+    elif command == "migrate":
         apply_migrations()
+    else:
+        print("Usage: python scripts/migrate.py [migrate|list]")
+        sys.exit(2)

@@ -1,6 +1,7 @@
 """
 Message processing logic for link replacement and reply notifications
 """
+import asyncio
 import discord
 import re
 from database import db
@@ -29,6 +30,11 @@ def _split_url_trailing_punctuation(url: str) -> tuple[str, str]:
     if not normalized:
         return url, ''
     return normalized, url[len(normalized):]
+
+
+def _is_inside_spoiler(content: str, index: int) -> bool:
+    """True if position `index` in `content` falls between Discord "||" spoiler markers."""
+    return content.count('||', 0, index) % 2 == 1
 
 
 def _should_skip_link_replacement(url: str) -> bool:
@@ -134,6 +140,37 @@ async def handle_reply_notification(message: discord.Message, bot: discord.Clien
         print(f"Error handling reply notification: {e}")
 
 
+# A trailing "-# raw" line, Discord's own muted-subtext markdown -- this
+# bot already uses "-# " elsewhere (reply pings, EmbedEZ credit lines) for
+# small greyed-out footnotes, so this reads as an ordinary footnote rather
+# than bot-control syntax. Left in place when exempt -- it's meant to look
+# like a normal, intentional part of the message, not something to hide.
+LINK_PROCESSING_BYPASS_MARKER = "-# raw"
+
+
+def _ends_with_bypass_marker(content: str) -> bool:
+    lines = content.rstrip().split("\n")
+    return bool(lines) and lines[-1].strip().lower() == LINK_PROCESSING_BYPASS_MARKER
+
+
+async def is_link_processing_exempt(message: discord.Message, bot: discord.Client) -> bool:
+    """True if `message` ends with a "-# raw" line and the author is
+    actually allowed to use it: Administrator, Manage Threads in this
+    channel (the same permission Discord itself requires to post in a
+    locked thread -- i.e. its own definition of "forum moderator" here), or
+    the bot owner. Anyone else's marker is ignored and the message is
+    processed normally, so this can't be used to dodge link replacement."""
+    if not _ends_with_bypass_marker(message.content):
+        return False
+    if not message.guild or not isinstance(message.author, discord.Member):
+        return False
+
+    perms = message.channel.permissions_for(message.author)
+    if perms.administrator or perms.manage_threads:
+        return True
+    return await bot.is_owner(message.author)
+
+
 async def process_message_links(message: discord.Message) -> dict | None:
     """
     Process URLs in a message for link replacement and embed fixes.
@@ -151,10 +188,14 @@ async def process_message_links(message: discord.Message) -> dict | None:
         
         Returns None if no processing is needed
     """
-    # Check if link replacement is enabled for this guild
+    # Check if link replacement is enabled for this guild. Off the event
+    # loop thread -- this runs on every message that contains a URL, so a
+    # slow DB call here can't be allowed to stall gateway heartbeats.
     if message.guild:
         try:
-            link_replacement_enabled = db.get_guild_link_replacement_enabled(message.guild.id)
+            link_replacement_enabled = await asyncio.to_thread(
+                db.get_guild_link_replacement_enabled, message.guild.id
+            )
             if not link_replacement_enabled:
                 return None  # Skip link replacement if disabled
         except Exception as e:
@@ -162,7 +203,10 @@ async def process_message_links(message: discord.Message) -> dict | None:
             print(f"Error checking guild link replacement setting: {e}")
     
     # Find URLs in message
-    url_pattern = re.compile(r'https?://[^\s<>()]+')
+    # Stop at "||" (Discord's spoiler marker) so a link like
+    # "||https://x.com/...||" doesn't pull the closing marker into the URL.
+    # A lone "|" is still allowed since it can legitimately appear in URLs.
+    url_pattern = re.compile(r'https?://(?:[^\s<>()|]|\|(?!\|))+')
     raw_urls = url_pattern.findall(message.content)
 
     # Filter suppressed URLs and normalize trailing punctuation for matching.
@@ -214,8 +258,10 @@ async def process_message_links(message: discord.Message) -> dict | None:
     updated_urls = url_pattern.findall(new_content)
     
     # Check first URL for EmbedEZ compatibility
+    embedez_spoilered = False
     if updated_urls:
         first_url = updated_urls[0]
+        embedez_spoilered = _is_inside_spoiler(new_content, new_content.find(first_url))
         for site in EMBEDEZ_SITES:
             if site.lower() in get_site_name(first_url).lower():
                 embedez_url = await get_embedez_link(first_url)
@@ -257,7 +303,12 @@ async def process_message_links(message: discord.Message) -> dict | None:
     if content_changed:
         new_content = f'{message.author.mention}: {new_content}'
         if embedez_url:
-            new_content += f"\n-# [EmbedEZ]({embedez_url})"
+            # The EmbedEZ embed shows the same content, so keep it spoilered
+            # when the source link was.
+            embedez_link = f"[EmbedEZ]({embedez_url})"
+            if embedez_spoilered:
+                embedez_link = f"||{embedez_link}||"
+            new_content += f"\n-# {embedez_link}"
 
     return {
         'content_changed': content_changed,
@@ -310,7 +361,8 @@ async def send_processed_message(message: discord.Message, processed_result: dic
         fixed_url = list(processed_result['fixed_urls'].values())[0] if processed_result['fixed_urls'] else None
         
         try:
-            db.store_message_tracking(
+            await asyncio.to_thread(
+                db.store_message_tracking,
                 bot_message_id=sent_message.id,
                 user_id=message.author.id,
                 guild_id=message.guild.id,

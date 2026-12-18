@@ -3,6 +3,8 @@ Message mirroring functionality
 Automatically copies messages to configured target channels and keeps them synced
 """
 import discord
+
+from utils.embeds import add_attachment_links
 from typing import Optional
 from database import db
 
@@ -34,23 +36,9 @@ def create_mirror_embed(message: discord.Message) -> discord.Embed:
     # Add footer showing source channel
     embed.set_footer(text=f"Mirrored from #{message.channel.name}")
     
-    # Handle attachments
-    if message.attachments:
-        # Add attachment URLs to embed
-        attachment_text = "\n\n**Attachments:**\n" + "\n".join(
-            f"[{att.filename}]({att.url})" for att in message.attachments
-        )
-        
-        # Append to description if it fits
-        if len(embed.description + attachment_text) <= 4096:
-            embed.description += attachment_text
-        else:
-            embed.add_field(
-                name="📎 Attachments",
-                value="\n".join(f"[{att.filename}]({att.url})" for att in message.attachments[:10]),
-                inline=False
-            )
-    
+    # Handle attachments (description if it fits, else a length-safe field)
+    add_attachment_links(embed, message.attachments)
+
     return embed
 
 
@@ -119,30 +107,23 @@ async def handle_message_edit(before: Optional[discord.Message], after: discord.
     if not after.guild:
         return
 
-    print(f"[DEBUG] on_message_edit fired: before_id={getattr(before, 'id', None)}, after_id={getattr(after, 'id', None)}, author={getattr(after, 'author', None)}, channel={getattr(after, 'channel', None)}")
-    
     # Check if this message has been mirrored
     mirrored = db.get_mirrored_messages(after.id)
-    print(f"[DEBUG] Mirrored entries for {after.id}: {mirrored}")
-    
     if not mirrored:
-        print(f"[DEBUG] No mirrored messages found for {after.id}")
         return  # Message not mirrored
-    
+
     # Update all mirror copies
     for mirror_info in mirrored:
         target_channel = after.guild.get_channel(mirror_info['mirror_channel_id'])
-        print(f"[DEBUG] Attempting to update mirror: mirror_message_id={mirror_info['mirror_message_id']}, mirror_channel_id={mirror_info['mirror_channel_id']}, target_channel={target_channel}")
-        
+
         if not target_channel:
             print(f"[MIRROR] Target channel {mirror_info['mirror_channel_id']} not found for edit")
             continue
-        
+
         try:
             # Fetch the mirror message
             mirror_msg = await target_channel.fetch_message(mirror_info['mirror_message_id'])
-            print(f"[DEBUG] Fetched mirror message: {mirror_msg.id}")
-            
+
             # Build updated embed
             content = after.content or ""
             
@@ -162,19 +143,7 @@ async def handle_message_edit(before: Optional[discord.Message], after: discord.
             embed.set_footer(text=f"Mirrored from #{after.channel.name} • Edited")
             
             # Handle attachments
-            if after.attachments:
-                attachment_text = "\n\n**Attachments:**\n" + "\n".join(
-                    f"[{att.filename}]({att.url})" for att in after.attachments
-                )
-                
-                if len(embed.description + attachment_text) <= 4096:
-                    embed.description += attachment_text
-                else:
-                    embed.add_field(
-                        name="📎 Attachments",
-                        value="\n".join(f"[{att.filename}]({att.url})" for att in after.attachments[:10]),
-                        inline=False
-                    )
+            add_attachment_links(embed, after.attachments)
             
             # Handle embeds from original message
             embeds_to_send = [embed]

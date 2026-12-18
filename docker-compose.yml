@@ -3,6 +3,12 @@ version: '3.8'
 services:
   postgres:
     image: postgres:16
+    # database.py always connects with sslmode=require (what production uses),
+    # so enable SSL with the image's built-in self-signed snakeoil cert.
+    command: >
+      -c ssl=on
+      -c ssl_cert_file=/etc/ssl/certs/ssl-cert-snakeoil.pem
+      -c ssl_key_file=/etc/ssl/private/ssl-cert-snakeoil.key
     environment:
       POSTGRES_DB: bradbot
       POSTGRES_USER: bradbot

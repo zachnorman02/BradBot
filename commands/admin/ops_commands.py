@@ -38,55 +38,52 @@ class AdminOpsGroup(GuildOnlyGroup):
         except Exception as e:
             await error_response(interaction, e, context="sync_commands")
 
-    @app_commands.command(name="command_ban", description="Ban a user from using a command (echo or tts)")
-    @app_commands.describe(user="User to ban", command="Command to ban", reason="Optional reason for the ban")
-    @app_commands.choices(command=[
-        app_commands.Choice(name="Echo", value="echo"),
-        app_commands.Choice(name="TTS", value="tts"),
-    ])
+    @app_commands.command(name="command_ban", description="Ban or unban a user from using a command (echo or tts)")
+    @app_commands.describe(user="User to target", command="Command to target", action="Ban or unban", reason="Optional reason (ban only)")
+    @app_commands.choices(
+        command=[
+            app_commands.Choice(name="Echo", value="echo"),
+            app_commands.Choice(name="TTS", value="tts"),
+        ],
+        action=[
+            app_commands.Choice(name="Ban", value="ban"),
+            app_commands.Choice(name="Unban", value="unban"),
+        ],
+    )
     @app_commands.default_permissions(administrator=True)
-    async def command_ban(self, interaction: discord.Interaction, user: discord.Member, command: app_commands.Choice[str], reason: str = None):
-        """Prevent a member from using echo or TTS commands in this server.
+    async def command_ban(
+        self, interaction: discord.Interaction, user: discord.Member,
+        command: app_commands.Choice[str], action: app_commands.Choice[str], reason: str = None,
+    ):
+        """Ban or unban a member from using echo or TTS commands in this server.
         To ban the author of a specific message, right-click it -> Apps -> Ban Author From Command."""
+        if action.value == "unban":
+            db.unban_user_for_command(interaction.guild.id, user.id, command.value)
+            await send_success(interaction, f"Unbanned {user.display_name} for {command.value} in this server.")
+            return
+
         from commands.admin.helpers import ban_user_for_command
 
         await ban_user_for_command(interaction, user, command.value, reason)
 
-    @app_commands.command(name="command_unban", description="Remove a command ban for a user")
-    @app_commands.describe(user="User to unban", command="Command to unban")
-    @app_commands.choices(command=[
-        app_commands.Choice(name="Echo", value="echo"),
-        app_commands.Choice(name="TTS", value="tts"),
-    ])
+    @app_commands.command(name="command_toggle", description="Enable or disable a command in this server")
+    @app_commands.describe(command="Command to target", action="Enable or disable")
+    @app_commands.choices(
+        command=[
+            app_commands.Choice(name="Echo", value="echo"),
+            app_commands.Choice(name="TTS", value="tts"),
+        ],
+        action=[
+            app_commands.Choice(name="Enable", value="enable"),
+            app_commands.Choice(name="Disable", value="disable"),
+        ],
+    )
     @app_commands.default_permissions(administrator=True)
-    async def command_unban(self, interaction: discord.Interaction, user: discord.Member, command: app_commands.Choice[str]):
-        """Remove a member's echo or TTS ban in this server."""
-        db.unban_user_for_command(interaction.guild.id, user.id, command.value)
-        await send_success(interaction, f"Unbanned {user.display_name} for {command.value} in this server.")
-
-    @app_commands.command(name="command_disable", description="Disable a command in this server")
-    @app_commands.describe(command="Command to disable")
-    @app_commands.choices(command=[
-        app_commands.Choice(name="Echo", value="echo"),
-        app_commands.Choice(name="TTS", value="tts"),
-    ])
-    @app_commands.default_permissions(administrator=True)
-    async def command_disable(self, interaction: discord.Interaction, command: app_commands.Choice[str]):
-        """Disable echo or TTS for everyone in this server."""
-        db.set_command_enabled(interaction.guild.id, command.value, False)
-        await send_success(interaction, f"Disabled {command.value} in this server.")
-
-    @app_commands.command(name="command_enable", description="Enable a command in this server")
-    @app_commands.describe(command="Command to enable")
-    @app_commands.choices(command=[
-        app_commands.Choice(name="Echo", value="echo"),
-        app_commands.Choice(name="TTS", value="tts"),
-    ])
-    @app_commands.default_permissions(administrator=True)
-    async def command_enable(self, interaction: discord.Interaction, command: app_commands.Choice[str]):
-        """Enable echo or TTS for everyone in this server."""
-        db.set_command_enabled(interaction.guild.id, command.value, True)
-        await send_success(interaction, f"Enabled {command.value} in this server.")
+    async def command_toggle(self, interaction: discord.Interaction, command: app_commands.Choice[str], action: app_commands.Choice[str]):
+        """Enable or disable echo or TTS for everyone in this server."""
+        enabled = action.value == "enable"
+        db.set_command_enabled(interaction.guild.id, command.value, enabled)
+        await send_success(interaction, f"{'Enabled' if enabled else 'Disabled'} {command.value} in this server.")
 
     @app_commands.command(name="sql", description="Execute a SQL query (BOT OWNER ONLY)")
     async def execute_sql(self, interaction: discord.Interaction):

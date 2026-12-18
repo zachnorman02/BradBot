@@ -8,6 +8,9 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/bradbot
 Environment=PATH=/home/ubuntu/bradbot/venv/bin:/home/ubuntu/.deno/bin
 EnvironmentFile=/home/ubuntu/bradbot/.env
+# Written by deploy: DB_SCHEMA=app (main) or app_staging (branch deploys).
+# Optional (-) so the bot still starts on app if it's missing.
+EnvironmentFile=-/home/ubuntu/bradbot/.env.schema
 ExecStart=/home/ubuntu/bradbot/venv/bin/python main.py
 Restart=always
 RestartSec=10
