@@ -112,26 +112,42 @@ class Conn:
         self.raw = psycopg2.connect(**self.db.get_connection_params())
         self.raw.autocommit = False
 
+    def _retrying(self, fn):
+        """Aurora DSQL's optimistic concurrency can fail a statement with
+        SQLSTATE 40001 (e.g. right after an async index build updates the
+        catalog); retrying it is the documented fix."""
+        for attempt in range(1, 5):
+            try:
+                return fn()
+            except Exception as e:
+                try:
+                    self.raw.rollback()
+                except Exception:
+                    pass
+                if getattr(e, 'pgcode', None) != '40001' or attempt == 4:
+                    raise
+                time.sleep(2 ** attempt)
+
     def query(self, q, params=None):
-        with self.raw.cursor() as cur:
-            cur.execute(q, params)
-            rows = cur.fetchall() if cur.description else None
-        self.raw.commit()
-        return rows
+        def go():
+            with self.raw.cursor() as cur:
+                cur.execute(q, params)
+                rows = cur.fetchall() if cur.description else None
+            self.raw.commit()
+            return rows
+        return self._retrying(go)
 
     def ddl(self, q, params=None):
         """One DDL statement in its own transaction (DSQL requires it).
         Returns the first result row, if any (CREATE INDEX ASYNC returns a
         job id on DSQL)."""
-        try:
+        def go():
             with self.raw.cursor() as cur:
                 cur.execute(q, params)
                 row = cur.fetchone() if cur.description else None
             self.raw.commit()
             return row
-        except Exception:
-            self.raw.rollback()
-            raise
+        return self._retrying(go)
 
     def close(self):
         try:
@@ -479,12 +495,19 @@ def _create_index_sql(conn, schema, name, normalized):
 
 
 def _wait_for_index_jobs(conn, job_ids, timeout=600):
+    """Block until each async index build finishes (DSQL). A failed build
+    is a warning: indexes don't change the data being copied."""
     if not job_ids:
         return
     deadline = time.monotonic() + timeout
     for job in job_ids:
         try:
-            conn.query("CALL sys.wait_for_job(%s)", (job,))
+            ok = conn.query("SELECT sys.wait_for_job(%s)", (job,))
+            if ok and ok[0][0]:
+                continue
+            rows = conn.query("SELECT status, details FROM sys.jobs WHERE job_id = %s", (job,))
+            warn(f"index build job {job} did not complete: {rows}")
+            continue
         except Exception:
             conn.raw.rollback()
             # Fall back to polling sys.jobs.
@@ -574,16 +597,15 @@ def copy_schema(conn, source, target, indexes=True, dry_run=False):
             info(f"  {t.name}: {len(rows)} row(s)")
 
     if indexes:
-        jobs = []
+        # One at a time on DSQL: wait for each build before the next DDL.
         for t in tables.values():
             for name, normalized in t.indexes.items():
                 try:
                     row = conn.ddl(_create_index_sql(conn, target, name, normalized))
                     if row and conn.dialect == 'dsql':
-                        jobs.append(row[0])
+                        _wait_for_index_jobs(conn, [row[0]])
                 except Exception as e:
                     warn(f"couldn't create index {name} on {target}.{t.name}: {e}")
-        _wait_for_index_jobs(conn, jobs)
 
     grant_admin(conn, target)
     after = table_counts(conn, target, tables)

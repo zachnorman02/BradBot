@@ -202,6 +202,31 @@ class Database:
                 self.release_connection(conn)
             self._warn_if_slow(start, query)
 
+    def execute_optional(self, query: str, params: tuple = None):
+        """Run a statement and return its rows if it produced a result set
+        (e.g. the job id from CREATE INDEX ASYNC on Aurora DSQL), else None."""
+        query = self._adapt_query(query)
+        conn = None
+        start = time.monotonic()
+        try:
+            conn = self.get_connection()
+            with conn.cursor() as cursor:
+                cursor.execute(query, params)
+                rows = cursor.fetchall() if cursor.description else None
+                conn.commit()
+                return rows
+        except Exception:
+            if conn:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            raise
+        finally:
+            if conn:
+                self.release_connection(conn)
+            self._warn_if_slow(start, query)
+
     def execute_many(self, query: str, params_list: list):
         """Execute a query with multiple parameter sets"""
         query = self._adapt_query(query)

@@ -24,6 +24,7 @@ header of baseline_schema.sql), delete every migration it now covers.
 import os
 import re
 import sys
+import time
 
 # Add parent directory to path so we can import database module
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -84,7 +85,10 @@ def apply_baseline():
     version, statements = load_baseline()
     print(f"📦 Empty schema: creating it from the baseline (production's structure as of {version})...")
     for statement in statements:
-        db.execute_query(statement, fetch=False)
+        if 'INDEX ASYNC' in statement:
+            create_index(statement)
+        else:
+            run(statement)
     db.execute_query(
         "INSERT INTO app.schema_migrations (version, description) VALUES (%s, %s)",
         (version, 'Baseline (scripts/baseline_schema.sql)'), fetch=False)
@@ -95,6 +99,45 @@ def apply_baseline():
 # --------------------------------------------------------------------------
 # Helpers for migrations
 # --------------------------------------------------------------------------
+
+# Aurora DSQL uses optimistic concurrency: a statement can fail with
+# SQLSTATE 40001 (OC000/OC001) if something else touched the same objects,
+# e.g. right after an async index build updates the catalog. Retrying the
+# same statement is the documented fix.
+RETRY_ATTEMPTS = 4
+
+
+def run(statement: str, params: tuple = None, fetch: bool = False):
+    """Run one statement, retrying DSQL concurrency conflicts. fetch=True
+    returns its rows, or None if it produced no result set."""
+    for attempt in range(1, RETRY_ATTEMPTS + 1):
+        try:
+            if fetch:
+                return db.execute_optional(statement, params)
+            return db.execute_query(statement, params, fetch=False)
+        except Exception as e:
+            if getattr(e, 'pgcode', None) != '40001' or attempt == RETRY_ATTEMPTS:
+                raise
+            wait = 2 ** attempt
+            print(f"   ↻ concurrency conflict, retrying in {wait}s ({str(e).strip().splitlines()[0]})")
+            time.sleep(wait)
+
+
+def create_index(statement: str):
+    """Create an index and, on Aurora DSQL, wait for its async build to
+    finish before going on, so the next DDL doesn't collide with the
+    catalog update at the end of the build. Raises if the build fails."""
+    if db.dialect != 'dsql':
+        run(statement)
+        return
+    rows = run(statement, fetch=True)
+    job_id = rows[0][0] if rows else None
+    if not job_id:
+        return  # IF NOT EXISTS matched: nothing was built
+    ok = run("SELECT sys.wait_for_job(%s)", (job_id,), fetch=True)
+    if not (ok and ok[0][0]):
+        details = run("SELECT status, details FROM sys.jobs WHERE job_id = %s", (job_id,), fetch=True)
+        raise RuntimeError(f"index build job {job_id} failed: {details}")
 
 def table_exists(table: str) -> bool:
     return bool(db.execute_query(
@@ -119,20 +162,20 @@ def add_column(table: str, column: str, col_type: str):
     ALTER TABLE ADD COLUMN, so backfill separately if needed."""
     if not column_exists(table, column):
         print(f"   📋 Adding app.{table}.{column}")
-        db.execute_query(f"ALTER TABLE app.{table} ADD COLUMN {column} {col_type}", fetch=False)
+        run(f"ALTER TABLE app.{table} ADD COLUMN {column} {col_type}")
 
 
 def create_table_from_baseline(table: str):
     """Create a table exactly as the baseline defines it, if it's missing."""
     if not table_exists(table):
         print(f"   📋 Creating app.{table}")
-        db.execute_query(baseline_statement('table', table), fetch=False)
+        run(baseline_statement('table', table))
 
 
 def create_index_from_baseline(name: str):
     if not index_exists(name):
         print(f"   📋 Creating index {name}")
-        db.execute_query(baseline_statement('index', name), fetch=False)
+        create_index(baseline_statement('index', name))
 
 
 def drop_table(table: str, allow_rows: bool = False):
@@ -145,7 +188,7 @@ def drop_table(table: str, allow_rows: bool = False):
         if rows:
             raise RuntimeError(f"app.{table} still has {rows} row(s); refusing to drop it")
     print(f"   📋 Dropping app.{table}")
-    db.execute_query(f"DROP TABLE app.{table}", fetch=False)
+    run(f"DROP TABLE app.{table}")
 
 
 # --------------------------------------------------------------------------
@@ -177,7 +220,7 @@ class Migration044(Migration):
         # role_rules.enabled: configure disables superseded rules instead of
         # overwriting them; existing rules are all active.
         add_column("role_rules", "enabled", "BOOLEAN")
-        db.execute_query("UPDATE app.role_rules SET enabled = TRUE WHERE enabled IS NULL", fetch=False)
+        run("UPDATE app.role_rules SET enabled = TRUE WHERE enabled IS NULL")
 
         # Rules agreement persisted per user (with left_at for members who
         # left), departure role snapshots, and the sticky-role allow-list.
@@ -191,7 +234,7 @@ class Migration044(Migration):
         for name in ("idx_reminders_pending", "idx_timers_active"):
             if index_exists(name):
                 print(f"   📋 Dropping partial index {name}")
-                db.execute_query(f"DROP INDEX app.{name}", fetch=False)
+                run(f"DROP INDEX app.{name}")
         for name in ("idx_reminders_due", "idx_timers_due", "idx_task_logs_task_name",
                      "idx_task_logs_guild", "idx_task_logs_status"):
             create_index_from_baseline(name)
@@ -249,17 +292,23 @@ def apply_migrations():
         except Exception as e:
             print(f"   ❌ Error applying migration {migration.version}: {e}")
             raise
-        db.execute_query(
+        run(
             "INSERT INTO app.schema_migrations (version, description) VALUES (%s, %s)",
-            (migration.version, migration.description), fetch=False)
+            (migration.version, migration.description))
 
     # Tables the bot creates are owned by it; admin (not a superuser on
     # DSQL) needs an explicit grant to see them.
-    try:
-        if db.grant_admin_access():
-            print("🔑 Granted admin access to all tables")
-    except Exception as e:
-        print(f"   ⚠️ Could not grant admin access: {e}")
+    for attempt in range(1, RETRY_ATTEMPTS + 1):
+        try:
+            if db.grant_admin_access():
+                print("🔑 Granted admin access to all tables")
+            break
+        except Exception as e:
+            if getattr(e, 'pgcode', None) == '40001' and attempt < RETRY_ATTEMPTS:
+                time.sleep(2 ** attempt)
+                continue
+            print(f"   ⚠️ Could not grant admin access: {e}")
+            break
 
     if pending:
         print(f"✅ Applied {len(pending)} migration(s) successfully")
