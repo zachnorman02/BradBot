@@ -5,6 +5,7 @@ import discord
 import datetime as dt
 import asyncio
 from database import db
+from utils.role_rules import plan_role_changes
 from collections import defaultdict
 from commands.booster.helpers import (
     _apply_icon, _ensure_role_position, _degraded_colors_for_guild, find_personal_roles as _find_personal_roles,
@@ -22,112 +23,67 @@ _ROLE_UPDATE_ACTOR_CACHE: dict[tuple[int, int], tuple[dt.datetime, int | None]] 
 # VERIFIED ROLE AUTOMATION
 # ============================================================================
 
+async def apply_role_rules(member: discord.Member, rules: list = None, context: str = "Role rule") -> bool:
+    """Bring one member's roles in line with the guild's auto-role rules.
+
+    Uses utils.role_rules.plan_role_changes: every rule whose trigger the
+    member has applies, and a role some applicable rule removes is never
+    added by another (so the Verified rule's "lvl 0" isn't given back to
+    someone whose level rule removes it -- no role names involved).
+    Removals go first, then additions, one API call each. Returns True if
+    anything changed.
+    """
+    if member.bot:
+        return False
+    if rules is None:
+        rules = db.get_role_rules(member.guild.id)
+    if not rules:
+        return False
+    plan = plan_role_changes(rules, {r.id for r in member.roles})
+    if plan.empty:
+        return False
+
+    guild = member.guild
+    remove = [r for r in (guild.get_role(i) for i in plan.to_remove) if r]
+    add = [r for r in (guild.get_role(i) for i in plan.to_add) if r]
+    changed = False
+    if remove:
+        try:
+            await member.remove_roles(*remove, reason=f"{context}: " + ", ".join(sorted({plan.reason[r.id] for r in remove})))
+            print(f"[{context.upper()}] Removed {', '.join(r.name for r in remove)} from {member.display_name}")
+            changed = True
+        except Exception as e:
+            print(f"[{context.upper()}] Error removing {', '.join(r.name for r in remove)} from {member.display_name}: {e}")
+    if add:
+        try:
+            await member.add_roles(*add, reason=f"{context}: " + ", ".join(sorted({plan.reason[r.id] for r in add})))
+            print(f"[{context.upper()}] Added {', '.join(r.name for r in add)} to {member.display_name}")
+            changed = True
+        except Exception as e:
+            print(f"[{context.upper()}] Error adding {', '.join(r.name for r in add)} to {member.display_name}: {e}")
+    return changed
+
+
 async def handle_verified_role_logic(before: discord.Member, after: discord.Member):
-    """
-    Handle role assignment logic based on configured role rules.
-    When a member gains a role, check if it triggers any role rules
-    and apply the corresponding role additions/removals.
-    """
+    """Apply auto-role rules whenever a member's roles change (added or
+    removed). Re-reads the member first so the plan uses their current roles,
+    not a possibly stale event snapshot. Further role changes the rules make
+    arrive as new member updates and are handled the same way; the plan is
+    idempotent, so this settles after at most a couple of rounds."""
     try:
-        # Skip bots
         if after.bot:
             return
-        
-        # Check if verified role automation is enabled for this guild
-        verify_enabled = db.get_guild_setting(after.guild.id, 'verify_roles_enabled', 'true')
-        if verify_enabled.lower() != 'true':
-            return  # Feature disabled for this guild
-        
-        # Get role changes
-        before_role_ids = {role.id for role in before.roles}
-        after_role_ids = {role.id for role in after.roles}
-        added_roles = after_role_ids - before_role_ids
-        
-        if not added_roles:
-            return  # No roles were added, nothing to do
-        
-        # Get all role rules for this guild
-        role_rules = db.get_role_rules(after.guild.id)
-        
-        # Check if any of the added roles trigger a rule
-        for added_role_id in added_roles:
-            for rule in role_rules:
-                if rule['trigger_role_id'] == added_role_id:
-                    trigger_role = after.guild.get_role(added_role_id)
-                    print(f"[ROLE RULE] {after.display_name} gained {trigger_role.name if trigger_role else added_role_id}, applying rule '{rule['rule_name']}'")
-                    
-                    # Remove roles
-                    for role_id in rule['roles_to_remove']:
-                        role = after.guild.get_role(role_id)
-                        if role and role in after.roles:
-                            try:
-                                await after.remove_roles(role, reason=f"Role rule '{rule['rule_name']}' triggered")
-                                print(f"[ROLE RULE] Removed {role.name} from {after.display_name}")
-                            except Exception as e:
-                                print(f"[ROLE RULE] Error removing {role.name}: {e}")
-                    
-                    # Add roles (but only if they don't already have them)
-                    for role_id in rule['roles_to_add']:
-                        role = after.guild.get_role(role_id)
-                        if role and role not in after.roles:
-                            # Special case: Don't add "lvl 0" if user has a higher level role
-                            if role.name == "lvl 0":
-                                has_higher_level = any(r.name.startswith("lvl ") and r.name != "lvl 0" for r in after.roles)
-                                if has_higher_level:
-                                    print(f"[ROLE RULE] Skipped adding lvl 0 to {after.display_name} (has higher level)")
-                                    continue
-                            
-                            try:
-                                await after.add_roles(role, reason=f"Role rule '{rule['rule_name']}' triggered")
-                                print(f"[ROLE RULE] Added {role.name} to {after.display_name}")
-                            except Exception as e:
-                                print(f"[ROLE RULE] Error adding {role.name}: {e}")
-        
-        # ===== ENFORCEMENT: Validate all role rules are satisfied =====
-        # Refresh member object to get current roles after any rule applications
-        try:
-            after = await after.guild.fetch_member(after.id)
-        except Exception as e:
-            print(f"[ROLE RULE ENFORCEMENT] Could not refresh member: {e}")
+        if db.get_guild_setting(after.guild.id, 'verify_roles_enabled', 'true').lower() != 'true':
             return
-        
-        # Check if user has any trigger roles and ensure the rules are properly applied
-        after_role_ids = {r.id for r in after.roles}
-        
-        for rule in role_rules:
-            trigger_role_id = rule['trigger_role_id']
-            
-            # If user has the trigger role, enforce the rule
-            if trigger_role_id in after_role_ids:
-                # Ensure roles_to_add are present
-                for add_role_id in rule['roles_to_add']:
-                    if add_role_id not in after_role_ids:
-                        add_role = after.guild.get_role(add_role_id)
-                        if add_role:
-                            # Special case: Don't add "lvl 0" if user has a higher level role
-                            if add_role.name == "lvl 0":
-                                has_higher_level = any(r.name.startswith("lvl ") and r.name != "lvl 0" for r in after.roles)
-                                if has_higher_level:
-                                    print(f"[ROLE RULE ENFORCEMENT] Skipped adding lvl 0 to {after.display_name} (has higher level)")
-                                    continue
-                            
-                            try:
-                                await after.add_roles(add_role, reason=f"Role rule enforcement: '{rule['rule_name']}'")
-                                print(f"[ROLE RULE ENFORCEMENT] Added {add_role.name} to {after.display_name}")
-                            except Exception as e:
-                                print(f"[ROLE RULE ENFORCEMENT] Error adding {add_role.name}: {e}")
-                
-                # Ensure roles_to_remove are not present
-                for remove_role_id in rule['roles_to_remove']:
-                    if remove_role_id in after_role_ids:
-                        remove_role = after.guild.get_role(remove_role_id)
-                        if remove_role:
-                            try:
-                                await after.remove_roles(remove_role, reason=f"Role rule enforcement: '{rule['rule_name']}'")
-                                print(f"[ROLE RULE ENFORCEMENT] Removed {remove_role.name} from {after.display_name}")
-                            except Exception as e:
-                                print(f"[ROLE RULE ENFORCEMENT] Error removing {remove_role.name}: {e}")
-    
+        if {r.id for r in before.roles} == {r.id for r in after.roles}:
+            return  # not a role change (nickname, avatar, boost, ...)
+
+        try:
+            member = await after.guild.fetch_member(after.id)
+        except Exception as e:
+            print(f"[ROLE RULE] Could not refresh member, using event data: {e}")
+            member = after
+        await apply_role_rules(member, context="Role rule")
     except Exception as e:
         print(f"[ROLE RULE] Error in handle_verified_role_logic: {e}")
 
@@ -308,35 +264,6 @@ async def handle_channel_restrictions(before: discord.Member, after: discord.Mem
 # ============================================================================
 # LEVEL ROLE ENFORCEMENT
 # ============================================================================
-
-async def ensure_base_level_role(member: discord.Member):
-    """Ensure a verified member has at least one level role; if none, assign lvl 0-style role."""
-    if member.bot:
-        return
-
-    # Only apply to verified members (configurable name)
-    verified_role_name = db.get_guild_setting(member.guild.id, "verified_role_name", "verified")
-    verified_role = discord.utils.get(member.guild.roles, name=verified_role_name)
-    if verified_role and verified_role not in member.roles:
-        return
-
-    # Detect level roles by prefix (configurable, default "lvl ")
-    prefix = db.get_guild_setting(member.guild.id, "level_role_prefix", "lvl ")
-    has_level_role = any(r.name.lower().startswith(prefix.lower()) for r in member.roles)
-    if has_level_role:
-        return
-
-    lvl0_name = f"{prefix}0"
-    lvl0 = discord.utils.get(member.guild.roles, name=lvl0_name)
-    if not lvl0:
-        return
-
-    try:
-        await member.add_roles(lvl0, reason="Auto-assign base level role")
-        print(f"[LEVEL] Assigned {lvl0.name} to {member.display_name} (no level role)")
-    except Exception as e:
-        print(f"[LEVEL] Failed to assign {lvl0_name} to {member.display_name}: {e}")
-
 
 # ============================================================================
 # BOOSTER ROLE AUTOMATION
@@ -688,24 +615,22 @@ async def on_guild_update_handler(before: discord.Guild, after: discord.Guild):
             await _reconcile_degraded_booster_colors(after)
 
 
-async def _check_verified_roles_for_guild(guild: discord.Guild, verified_role, lvl0_role):
-    """Assign lvl 0 to verified members who don't have a level role (configurable prefix)."""
-    level_prefix = db.get_guild_setting(guild.id, "level_role_prefix", "lvl ")
+async def _check_verified_roles_for_guild(guild: discord.Guild):
+    """Daily sweep: apply the auto-role rules to every member, catching any
+    role change the bot missed (e.g. while it was offline). Same plan as the
+    live handler, so a member who is already compliant is untouched."""
+    rules = db.get_role_rules(guild.id)
+    if not rules:
+        return 0
+    changed = 0
     for member in guild.members:
-        # Skip bots
         if member.bot:
             continue
-        
-        # Check if they have verified role but no lvl role
-        if verified_role and verified_role in member.roles and lvl0_role:
-            has_lvl_role = any(role.name.lower().startswith(level_prefix.lower()) for role in member.roles)
-            
-            if not has_lvl_role:
-                try:
-                    await member.add_roles(lvl0_role, reason="Daily check - assigning missing lvl 0 to verified user")
-                    print(f"[DAILY TASK] Assigned lvl 0 to {member.display_name}")
-                except Exception as e:
-                    print(f"[DAILY TASK] Error assigning lvl 0 to {member.display_name}: {e}")
+        if await apply_role_rules(member, rules, context="Daily check"):
+            changed += 1
+            await asyncio.sleep(0.5)  # pace API calls when many members change
+    print(f"[DAILY TASK] Role rules applied: {changed} member(s) changed in {guild.name}")
+    return changed
 
 
 async def _check_unverified_kicks_for_guild(guild: discord.Guild, unverified_role, verification_category, now):
@@ -751,7 +676,7 @@ async def daily_maintenance_check(bot):
     """
     Daily task that runs at midnight UTC to:
     - Save booster roles for users who lost booster status
-    - Assign lvl 0 to verified users without a level role
+    - Apply auto-role rules to every member (catches role changes missed while offline)
     - Kick unverified users after 30 days
     """
     await bot.wait_until_ready()
@@ -778,10 +703,8 @@ async def daily_maintenance_check(bot):
                     # Get role objects for this guild
                     verified_name = db.get_guild_setting(guild.id, "verified_role_name", "verified")
                     unverified_name = db.get_guild_setting(guild.id, "unverified_role_name", "unverified")
-                    level_prefix = db.get_guild_setting(guild.id, "level_role_prefix", "lvl ")
 
                     verified_role = discord.utils.get(guild.roles, name=verified_name)
-                    lvl0_role = discord.utils.get(guild.roles, name=f"{level_prefix}0")
                     unverified_role = discord.utils.get(guild.roles, name=unverified_name)
                     verification_category = discord.utils.get(guild.categories, name="verification")
                     
@@ -792,7 +715,7 @@ async def daily_maintenance_check(bot):
                     
                     # Debug logging
                     print(f"[DAILY TASK] Guild: {guild.name}")
-                    print(f"[DAILY TASK] - Roles: verified={verified_role is not None}, lvl0={lvl0_role is not None}, unverified={unverified_role is not None}")
+                    print(f"[DAILY TASK] - Roles: verified={verified_role is not None}, unverified={unverified_role is not None}")
                     print(f"[DAILY TASK] - Settings: booster_roles={booster_roles_enabled}, verify_roles={verify_enabled}, unverified_kicks={unverified_kicks_enabled}")
                     
                     unverified_count = 0
@@ -806,7 +729,7 @@ async def daily_maintenance_check(bot):
                         await _reconcile_degraded_booster_colors(guild)
                     
                     if verify_enabled:
-                        await _check_verified_roles_for_guild(guild, verified_role, lvl0_role)
+                        await _check_verified_roles_for_guild(guild)
                     
                     if unverified_kicks_enabled:
                         await _check_unverified_kicks_for_guild(guild, unverified_role, verification_category, now)
@@ -1317,8 +1240,8 @@ async def on_member_update_handler(before: discord.Member, after: discord.Member
     # Handle channel restrictions
     await handle_channel_restrictions(before, after)
 
-    # Ensure base level role if none present (verified members)
-    await ensure_base_level_role(after)
+    # (The base level role is handled by the auto-role rules above: the
+    # Verified rule adds it unless a level rule removes it.)
 
     # Scheduled roles handled by background task; nothing to do here
 

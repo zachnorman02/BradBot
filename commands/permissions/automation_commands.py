@@ -8,6 +8,7 @@ from discord import app_commands, ui
 from commands.common import GuildOnlyGroup
 from commands.permissions.modals import AutomationRuleModal
 from database import db
+from utils.role_rules import plan_role_changes
 from utils.interaction_helpers import send_error
 
 
@@ -37,6 +38,53 @@ class RuleRemoveView(ui.View):
     def __init__(self, guild: discord.Guild, rules: list[dict]):
         super().__init__(timeout=300)
         self.add_item(RuleRemoveSelect(guild, rules))
+
+
+# Discord limits: 1,024 characters per embed field, 25 fields and 6,000
+# characters per embed, 10 embeds per message. Stay well inside them.
+_FIELD_CHARS = 1000
+_FIELDS_PER_EMBED = 5
+_MAX_EMBEDS = 5
+
+
+def build_compliance_embeds(issues: list[str], checked: int) -> list[discord.Embed]:
+    """Compliance report as one or more embeds that never exceed Discord's
+    limits, however many issues there are (beyond the cap it says how many
+    more there were)."""
+    title = "🔍 Role Rule Compliance Check"
+    footer = f"{checked} member(s) checked. Read-only: issues are not fixed automatically."
+    if not issues:
+        embed = discord.Embed(title=title, color=discord.Color.blue())
+        embed.add_field(name="✅ All Clear", value="No compliance issues found!", inline=False)
+        embed.set_footer(text=footer)
+        return [embed]
+
+    chunks, current = [], ""
+    for line in issues:
+        line = line[:_FIELD_CHARS]
+        if current and len(current) + 1 + len(line) > _FIELD_CHARS:
+            chunks.append(current)
+            current = line
+        else:
+            current = f"{current}\n{line}" if current else line
+    if current:
+        chunks.append(current)
+
+    capacity = _FIELDS_PER_EMBED * _MAX_EMBEDS
+    shown, hidden = chunks[:capacity], chunks[capacity:]
+    hidden_lines = sum(c.count("\n") + 1 for c in hidden)
+
+    embeds = []
+    for i in range(0, len(shown), _FIELDS_PER_EMBED):
+        embed = discord.Embed(title=title if not embeds else f"{title} (cont.)", color=discord.Color.orange())
+        for j, chunk in enumerate(shown[i:i + _FIELDS_PER_EMBED]):
+            name = f"⚠️ Issues Found ({len(issues)})" if i + j == 0 else "\u200b"
+            embed.add_field(name=name, value=chunk, inline=False)
+        embeds.append(embed)
+    if hidden_lines:
+        embeds[-1].add_field(name="...", value=f"and {hidden_lines} more", inline=False)
+    embeds[-1].set_footer(text=footer)
+    return embeds
 
 
 class PermissionsAutomationGroup(GuildOnlyGroup):
@@ -105,31 +153,22 @@ class PermissionsAutomationGroup(GuildOnlyGroup):
             await send_error(interaction, "No role rules configured.")
             return
 
+        # Same plan the rule engine applies (removals win over additions), so
+        # this reports exactly what the bot would change -- e.g. no "missing
+        # lvl 0" for members whose level rule removes it.
         issues = []
+        checked = 0
         for member in interaction.guild.members:
             if member.bot:
                 continue
-            member_role_ids = {r.id for r in member.roles}
-            for rule in rules:
-                if rule['trigger_role_id'] not in member_role_ids:
-                    continue
-                for add_role_id in rule['roles_to_add']:
-                    if add_role_id not in member_role_ids:
-                        add_role = interaction.guild.get_role(add_role_id)
-                        if add_role:
-                            issues.append(f"{member.mention} missing {add_role.mention} (trigger: <@&{rule['trigger_role_id']}>)")
-                for remove_role_id in rule['roles_to_remove']:
-                    if remove_role_id in member_role_ids:
-                        remove_role = interaction.guild.get_role(remove_role_id)
-                        if remove_role:
-                            issues.append(f"{member.mention} still has {remove_role.mention} (should be removed by trigger: <@&{rule['trigger_role_id']}>)")
+            checked += 1
+            plan = plan_role_changes(rules, {r.id for r in member.roles})
+            for rid in sorted(plan.to_add):
+                if interaction.guild.get_role(rid):
+                    issues.append(f"{member.mention} missing <@&{rid}> (rule: {plan.reason[rid]})")
+            for rid in sorted(plan.to_remove):
+                if interaction.guild.get_role(rid):
+                    issues.append(f"{member.mention} still has <@&{rid}> (rule: {plan.reason[rid]})")
 
-        embed = discord.Embed(title="🔍 Role Rule Compliance Check", color=discord.Color.blue())
-        if issues:
-            embed.add_field(name=f"⚠️ Issues Found ({len(issues)})", value="\n".join(issues[:20]), inline=False)
-            if len(issues) > 20:
-                embed.add_field(name="...", value=f"and {len(issues) - 20} more", inline=False)
-        else:
-            embed.add_field(name="✅ All Clear", value="No compliance issues found!", inline=False)
-        embed.set_footer(text="Note: This is a read-only check. Issues are not automatically fixed.")
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        for embed in build_compliance_embeds(issues, checked):
+            await interaction.followup.send(embed=embed, ephemeral=True)
