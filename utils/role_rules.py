@@ -54,3 +54,22 @@ def plan_role_changes(rules: list, member_role_ids) -> RolePlan:
             plan.to_remove.add(rid)
             plan.reason[rid] = rule_name
     return plan
+
+
+def group_rules_by_effect(rules: list[dict]) -> list[dict]:
+    """Rules that add and remove the same roles, grouped for display.
+
+    Each rule still has one trigger; a member with any of a group's
+    triggers gets the same changes, so showing them together loses nothing
+    (e.g. the eight "lvl N -> remove lvl 0" rules read as one line).
+    Returns [{"names", "triggers", "add", "remove"}] in first-seen order.
+    """
+    groups: dict[tuple, dict] = {}
+    for rule in rules:
+        add = tuple(sorted(set(rule.get('roles_to_add') or [])))
+        remove = tuple(sorted(set(rule.get('roles_to_remove') or [])))
+        group = groups.setdefault((add, remove), {"names": [], "triggers": [], "add": list(add), "remove": list(remove)})
+        group["names"].append(rule['rule_name'])
+        if rule['trigger_role_id'] not in group["triggers"]:
+            group["triggers"].append(rule['trigger_role_id'])
+    return list(groups.values())

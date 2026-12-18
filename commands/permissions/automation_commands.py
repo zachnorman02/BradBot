@@ -10,7 +10,7 @@ from discord import app_commands
 from commands.common import GuildOnlyGroup
 from commands.permissions.modals import AutomationRuleModal
 from database import db
-from utils.role_rules import plan_role_changes
+from utils.role_rules import group_rules_by_effect, plan_role_changes
 from utils.embeds import build_line_report
 from utils.paged_select import PagedSelectView
 from utils.interaction_helpers import send_error
@@ -103,13 +103,21 @@ class PermissionsAutomationGroup(GuildOnlyGroup):
             role = interaction.guild.get_role(rid)
             return role.mention if role else f"<@&{rid}> (deleted)"
 
+        # Rules with the same effect are shown together; they're still
+        # separate rules (one trigger each) for configure/remove.
         blocks = []
-        for rule in rules:
-            parts = [f"📌 **{rule['rule_name']}**", f"Trigger: {mention(rule['trigger_role_id'])}"]
-            if rule['roles_to_add']:
-                parts.append("Add: " + ", ".join(mention(r) for r in rule['roles_to_add']))
-            if rule['roles_to_remove']:
-                parts.append("Remove: " + ", ".join(mention(r) for r in rule['roles_to_remove']))
+        for group in group_rules_by_effect(rules):
+            if len(group["names"]) == 1:
+                title = f"📌 **{group['names'][0]}**"
+                when = f"Trigger: {mention(group['triggers'][0])}"
+            else:
+                title = f"📌 **{len(group['names'])} rules** ({', '.join(group['names'])})"
+                when = "When a member has any of: " + ", ".join(mention(r) for r in group["triggers"])
+            parts = [title, when]
+            if group["add"]:
+                parts.append("Add: " + ", ".join(mention(r) for r in group["add"]))
+            if group["remove"]:
+                parts.append("Remove: " + ", ".join(mention(r) for r in group["remove"]))
             blocks.append("\n".join(parts) + "\n")
         for embed in build_line_report(blocks, title="⚙️ Automatic Role Assignment Rules", heading="Rules",
                                        footer="When rules disagree about a role, removal wins.",
