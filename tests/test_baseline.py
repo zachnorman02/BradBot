@@ -45,7 +45,8 @@ def test_migration_044_uses_only_baseline_objects():
     for table in ("rules_agreement_log", "member_departure_roles", "verify_sticky_roles"):
         assert migrate.baseline_statement('table', table)
     for index in ("idx_reminders_due", "idx_timers_due", "idx_task_logs_task_name",
-                  "idx_task_logs_guild", "idx_task_logs_status"):
+                  "idx_task_logs_guild", "idx_task_logs_status", "idx_task_logs_started",
+                  "idx_scheduled_roles_due", "idx_polls_due"):
         assert migrate.baseline_statement('index', index)
 
 

@@ -230,13 +230,17 @@ class Migration044(Migration):
         create_table_from_baseline("verify_sticky_roles")
 
         # Indexes: DSQL never supported the old partial reminder/timer
-        # indexes, and production never got the task_logs ones.
+        # indexes, and production never got the task_logs ones. The last
+        # three serve queries run on a timer against tables that only grow:
+        # due scheduled role changes (every 30s), polls past their close time
+        # (every 60s), and the unfiltered "latest task logs" view.
         for name in ("idx_reminders_pending", "idx_timers_active"):
             if index_exists(name):
                 print(f"   📋 Dropping partial index {name}")
                 run(f"DROP INDEX app.{name}")
         for name in ("idx_reminders_due", "idx_timers_due", "idx_task_logs_task_name",
-                     "idx_task_logs_guild", "idx_task_logs_status"):
+                     "idx_task_logs_guild", "idx_task_logs_status", "idx_task_logs_started",
+                     "idx_scheduled_roles_due", "idx_polls_due"):
             create_index_from_baseline(name)
         print("   ✅ Up to the baseline")
 

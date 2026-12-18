@@ -413,6 +413,8 @@ CREATE INDEX ASYNC IF NOT EXISTS mirrored_messages_original_message_id_idx ON ap
 
 CREATE INDEX ASYNC IF NOT EXISTS poll_responses_poll_id_idx ON app.poll_responses (poll_id);
 
+CREATE INDEX ASYNC IF NOT EXISTS idx_polls_due ON app.polls (is_active, close_at);
+
 CREATE INDEX ASYNC IF NOT EXISTS polls_guild_id_is_active_idx ON app.polls (guild_id, is_active);
 
 CREATE INDEX ASYNC IF NOT EXISTS idx_reminders_due ON app.reminders (is_sent, remind_at);
@@ -425,7 +427,11 @@ CREATE INDEX ASYNC IF NOT EXISTS role_rules_guild_id_idx ON app.role_rules (guil
 
 CREATE INDEX ASYNC IF NOT EXISTS saved_emojis_name_idx ON app.saved_emojis (name);
 
+CREATE INDEX ASYNC IF NOT EXISTS idx_scheduled_roles_due ON app.scheduled_roles (status, run_at);
+
 CREATE INDEX ASYNC IF NOT EXISTS idx_task_logs_guild ON app.task_logs (guild_id, started_at);
+
+CREATE INDEX ASYNC IF NOT EXISTS idx_task_logs_started ON app.task_logs (started_at);
 
 CREATE INDEX ASYNC IF NOT EXISTS idx_task_logs_status ON app.task_logs (status, started_at);
 
