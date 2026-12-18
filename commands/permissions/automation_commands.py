@@ -8,9 +8,11 @@ import discord
 from discord import app_commands
 
 from commands.common import GuildOnlyGroup
+from commands.permissions.helpers import rule_name_for_ids
 from commands.permissions.modals import AutomationRuleModal
 from database import db
-from utils.role_rules import describe, describe_rule, group_rules_by_effect, plan_role_changes, triggers_of
+from utils.role_rules import (combinable_groups, describe, describe_rule, group_rules_by_effect,
+                              plan_role_changes, triggers_of)
 from utils.embeds import build_line_report
 from utils.paged_select import PagedSelectView
 from utils.interaction_helpers import send_error
@@ -60,6 +62,61 @@ def rule_configure_view(guild: discord.Guild, rules: list[dict], new_draft: dict
         await interaction.response.send_modal(AutomationRuleModal(interaction.guild, editing=rule))
 
     return PagedSelectView(options, on_pick, "Pick a rule to edit, or start a new one...")
+
+
+def combine_preview_text(guild: discord.Guild, groups: list[dict]) -> str:
+    def mention(rid):
+        return f"<@&{rid}>" if guild.get_role(rid) else "(deleted role)"
+    total = sum(len(g["rules"]) for g in groups)
+    lines = [f"**Combine {total} rules into {len(groups)}:**", ""]
+    for g in groups:
+        lines.append(f"• {len(g['rules'])} rules ({', '.join(g['names'])}) become one:")
+        lines.append(f"  {describe_rule(g['triggers'], g['add'], g['remove'], name=mention)}")
+    lines += ["", "-# Members end up with exactly the same roles; only how the rules are stored changes. "
+              "The old rules are kept disabled."]
+    text = "\n".join(lines)
+    return text if len(text) <= 2000 else text[:1990] + "\n…"
+
+
+class CombineRulesView(discord.ui.View):
+    """Under /permissions automation list when rules share an effect.
+    Shows a preview first; Confirm re-reads the rules so it can't act on a
+    stale list."""
+
+    def __init__(self, confirm: bool = False):
+        super().__init__(timeout=600)
+        if confirm:
+            self.remove_item(self.start)
+        else:
+            self.remove_item(self.confirm)
+            self.remove_item(self.cancel)
+
+    @discord.ui.button(label="Combine rules that do the same thing", style=discord.ButtonStyle.primary)
+    async def start(self, interaction: discord.Interaction, button: discord.ui.Button):
+        groups = combinable_groups(db.get_role_rules(interaction.guild.id))
+        if not groups:
+            await interaction.response.send_message("Nothing to combine.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            combine_preview_text(interaction.guild, groups), view=CombineRulesView(confirm=True),
+            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+    @discord.ui.button(label="Combine", style=discord.ButtonStyle.success)
+    async def confirm(self, interaction: discord.Interaction, button: discord.ui.Button):
+        guild = interaction.guild
+        groups = combinable_groups(db.get_role_rules(guild.id))
+        for g in groups:
+            db.combine_role_rules(guild.id, rule_name_for_ids(guild, g["triggers"], g["add"], g["remove"]), g["rules"])
+        before, after = sum(len(g["rules"]) for g in groups), len(groups)
+        await interaction.response.edit_message(
+            content=f"✅ Combined {before} rules into {after}. `/permissions automation list` shows the result."
+            if groups else "Nothing to combine anymore.", view=None)
+        self.stop()
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.edit_message(content="Cancelled; nothing changed.", view=None)
+        self.stop()
 
 
 def build_compliance_embeds(issues: list[str], checked: int,
@@ -157,10 +214,15 @@ class PermissionsAutomationGroup(GuildOnlyGroup):
             parts = [title, describe_rule(group["triggers"], group["add"], group["remove"],
                                           group["match_all"], group["undo"], mention)]
             blocks.append("\n".join(parts) + "\n")
-        for embed in build_line_report(blocks, title="⚙️ Automatic Role Assignment Rules", heading="Rules",
-                                       footer="When rules disagree about a role, removal wins.",
-                                       color=discord.Color.blue()):
-            await interaction.followup.send(embed=embed, ephemeral=True)
+        embeds = build_line_report(blocks, title="⚙️ Automatic Role Assignment Rules", heading="Rules",
+                                   footer="When rules disagree about a role, removal wins.",
+                                   color=discord.Color.blue())
+        combinable = combinable_groups(rules)
+        for i, embed in enumerate(embeds):
+            if i == len(embeds) - 1 and combinable:
+                await interaction.followup.send(embed=embed, view=CombineRulesView(), ephemeral=True)
+            else:
+                await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(name="check_all", description="Check all members for auto-role rule compliance (read-only)")
     @app_commands.default_permissions(administrator=True)

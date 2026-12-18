@@ -114,6 +114,18 @@ def generate_role_rule_name(trigger_roles, add_roles: list[discord.Role], remove
     return name if len(name) <= 100 else name[:97] + "..."
 
 
+class _DeletedRole:
+    def __init__(self, rid):
+        self.name = str(rid)
+
+
+def rule_name_for_ids(guild: discord.Guild, triggers, add, remove, match_all=False, undo=False) -> str:
+    """generate_role_rule_name from role ids (a deleted role shows as its id)."""
+    def roles(ids):
+        return [guild.get_role(i) or _DeletedRole(i) for i in ids]
+    return generate_role_rule_name(roles(triggers), roles(add), roles(remove), match_all, undo)
+
+
 def should_defer_assignment(member: discord.Member, config: dict) -> bool:
     """True if the member has any of config's deferral roles."""
     deferral_role_ids = config.get('deferral_role_ids', [])

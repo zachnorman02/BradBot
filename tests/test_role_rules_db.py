@@ -88,3 +88,33 @@ def test_remove_by_id(db):
     r = db.save_role_rule(G, "a", [5], [100], [])
     db.remove_role_rule_by_id(G, r["id"])
     assert active(db) == []
+
+
+def test_combining_production_like_rules_changes_nothing_for_members(db):
+    import itertools
+    from utils.role_rules import combinable_groups, plan_role_changes
+    VERIFIED, UNVERIFIED, LVL0, BITCH = 1, 2, 3, 4
+    levels = [11, 13, 15, 20, 35, 60, 85, 110]
+    db.save_role_rule(G, "Bitch Boy", [BITCH], [], [UNVERIFIED])
+    for lv in levels:
+        db.save_role_rule(G, f"Lvl{lv}", [lv], [], [LVL0])
+    db.save_role_rule(G, "Verified", [VERIFIED], [LVL0], [UNVERIFIED])
+    before = active(db)
+    assert len(before) == 10
+
+    groups = combinable_groups(before)
+    assert len(groups) == 1 and len(groups[0]["rules"]) == 8
+    for g in groups:
+        db.combine_role_rules(G, "lvl -lvl 0", g["rules"])
+    after = active(db)
+    assert len(after) == 3
+    combined = next(r for r in after if r['rule_name'] == "lvl -lvl 0")
+    assert sorted(combined['trigger_role_ids']) == levels and combined['roles_to_remove'] == [LVL0]
+
+    roles = [VERIFIED, UNVERIFIED, LVL0, BITCH, 11, 60, 110]
+    for n in range(len(roles) + 1):
+        for member in itertools.combinations(roles, n):
+            a, b = plan_role_changes(before, member), plan_role_changes(after, member)
+            assert (a.to_add, a.to_remove) == (b.to_add, b.to_remove), member
+
+    assert combinable_groups(after) == []     # nothing left to combine

@@ -1826,6 +1826,22 @@ class Database:
             self.disable_role_rule(guild_id, replaces_rule_id)
         return result
 
+    def combine_role_rules(self, guild_id: int, rule_name: str, rules: list[dict], extra_triggers=()) -> dict:
+        """Fold rules with the same effect into one rule with all their
+        triggers (plus extra_triggers). The first rule is the one replaced;
+        the others are disabled, so each can be switched back like any edit."""
+        triggers = []
+        for t in [t for r in rules for t in (r.get('trigger_role_ids') or [r['trigger_role_id']])] + list(extra_triggers):
+            if t not in triggers:
+                triggers.append(t)
+        first = rules[0]
+        result = self.save_role_rule(guild_id, rule_name, triggers, first['roles_to_add'], first['roles_to_remove'],
+                                     replaces_rule_id=first['id'])
+        for rule in rules[1:]:
+            if rule['id'] != result['id']:
+                self.disable_role_rule(guild_id, rule['id'])
+        return result
+
     def add_role_rule(self, guild_id: int, rule_name: str, trigger_role_id: int,
                       roles_to_add: list[int] = None, roles_to_remove: list[int] = None):
         """Older single-trigger API (scripts/migrate_role_rules.py): replaces

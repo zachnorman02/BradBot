@@ -137,3 +137,37 @@ def describe_rule(triggers, add, remove, match_all=False, undo=False, name=lambd
 def describe(rule: dict, name=lambda rid: str(rid)) -> str:
     return describe_rule(triggers_of(rule), rule['roles_to_add'], rule['roles_to_remove'],
                          rule.get('match_all'), rule.get('undo_when_unmatched'), name)
+
+
+def is_plain(rule: dict) -> bool:
+    """A rule that can be combined with others: matches any of its triggers
+    and has no undo. Combining "all" or undo rules would change them."""
+    special = rule.get('match_all') and len(triggers_of(rule)) > 1 or rule.get('undo_when_unmatched')
+    return not special
+
+
+def same_effect_rule(rules: list[dict], draft: dict, exclude_id=None):
+    """An existing plain rule that adds and removes exactly what a plain
+    draft does (so they belong in one rule), or None."""
+    if not is_plain(draft):
+        return None
+    key = (sorted(set(draft['roles_to_add'])), sorted(set(draft['roles_to_remove'])))
+    for rule in rules:
+        if rule.get('id') != exclude_id and is_plain(rule) and \
+                (sorted(set(rule['roles_to_add'])), sorted(set(rule['roles_to_remove']))) == key:
+            return rule
+    return None
+
+
+def combinable_groups(rules: list[dict]) -> list[dict]:
+    """Groups of 2+ plain rules with the same effect (see group_rules_by_effect)."""
+    return [g for g in group_rules_by_effect(rules) if len(g["rules"]) > 1]
+
+
+def combined_triggers(*rules_or_drafts) -> list:
+    out = []
+    for r in rules_or_drafts:
+        for t in triggers_of(r):
+            if t not in out:
+                out.append(t)
+    return out

@@ -7,13 +7,13 @@ import datetime as dt
 import discord
 
 from database import db
-from commands.permissions.helpers import generate_role_rule_name, record_role_deny_attempt
+from commands.permissions.helpers import record_role_deny_attempt, rule_name_for_ids
 from utils.role_parsing import parse_role_list
 from utils.interaction_helpers import send_error, send_success, error_response
 from utils.role_permissions import check_role_hierarchy
 from utils.timestamp_helpers import create_discord_timestamp
 from utils.logger import logger
-from utils.role_rules import describe
+from utils.role_rules import combined_triggers, describe, same_effect_rule
 
 
 class ConditionalRoleConfigModal(discord.ui.Modal, title="Configure Conditional Role"):
@@ -145,9 +145,11 @@ class AutomationRuleModal(discord.ui.Modal, title="Auto-Role Rule"):
                 f"❌ {problem}", view=RulePreviewView(self.guild, self.editing, draft, can_save=False),
                 ephemeral=True)
             return
+        same = same_effect_rule(db.get_role_rules(self.guild.id), draft,
+                                exclude_id=self.editing['id'] if self.editing else None)
         await interaction.response.send_message(
-            rule_preview_text(self.guild, draft, self.editing),
-            view=RulePreviewView(self.guild, self.editing, draft),
+            rule_preview_text(self.guild, draft, self.editing, same),
+            view=RulePreviewView(self.guild, self.editing, draft, merge_into=same),
             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -169,8 +171,13 @@ def rule_draft_problem(draft: dict, guild: discord.Guild) -> str | None:
     return None
 
 
-def rule_preview_text(guild: discord.Guild, draft: dict, editing: dict = None) -> str:
-    lines = ["**This rule will:**", describe(draft, _role_mention(guild))]
+def rule_preview_text(guild: discord.Guild, draft: dict, editing: dict = None, merge_into: dict = None) -> str:
+    if merge_into:
+        combined = dict(draft, trigger_role_ids=combined_triggers(merge_into, draft))
+        lines = [f"**Rule `{merge_into['rule_name']}` already does this**, so saving combines them into one rule:",
+                 describe(combined, _role_mention(guild))]
+    else:
+        lines = ["**This rule will:**", describe(draft, _role_mention(guild))]
     if editing:
         lines += ["", "**Replacing:**", describe(editing, _role_mention(guild))]
     if draft['undo_when_unmatched'] and draft['roles_to_add']:
@@ -180,26 +187,37 @@ def rule_preview_text(guild: discord.Guild, draft: dict, editing: dict = None) -
 
 
 class RulePreviewView(discord.ui.View):
-    def __init__(self, guild: discord.Guild, editing: dict, draft: dict, can_save: bool = True):
+    def __init__(self, guild: discord.Guild, editing: dict, draft: dict, can_save: bool = True,
+                 merge_into: dict = None):
         super().__init__(timeout=600)
-        self.guild, self.editing, self.draft = guild, editing, draft
+        self.guild, self.editing, self.draft, self.merge_into = guild, editing, draft, merge_into
         if not can_save:
             self.remove_item(self.save)
 
     @discord.ui.button(label="Save", style=discord.ButtonStyle.success)
     async def save(self, interaction: discord.Interaction, button: discord.ui.Button):
         d = self.draft
-        triggers = [r for rid in d['trigger_role_ids'] if (r := self.guild.get_role(rid))]
-        add = [r for rid in d['roles_to_add'] if (r := self.guild.get_role(rid))]
-        remove = [r for rid in d['roles_to_remove'] if (r := self.guild.get_role(rid))]
-        result = db.save_role_rule(
-            self.guild.id, generate_role_rule_name(triggers, add, remove, d['match_all'], d['undo_when_unmatched']),
-            d['trigger_role_ids'], d['roles_to_add'], d['roles_to_remove'],
-            d['match_all'], d['undo_when_unmatched'],
-            replaces_rule_id=self.editing['id'] if self.editing else None)
+        if self.merge_into:
+            # One rule per effect: add these triggers to the existing rule.
+            d = dict(d, trigger_role_ids=combined_triggers(self.merge_into, d))
+            result = db.combine_role_rules(
+                self.guild.id, rule_name_for_ids(self.guild, d['trigger_role_ids'], d['roles_to_add'],
+                                                 d['roles_to_remove']),
+                [self.merge_into], extra_triggers=self.draft['trigger_role_ids'])
+            if self.editing and self.editing['id'] != result['id']:
+                db.disable_role_rule(self.guild.id, self.editing['id'])
+            result = dict(result, action="combined")
+        else:
+            result = db.save_role_rule(
+                self.guild.id, rule_name_for_ids(self.guild, d['trigger_role_ids'], d['roles_to_add'],
+                                                 d['roles_to_remove'], d['match_all'], d['undo_when_unmatched']),
+                d['trigger_role_ids'], d['roles_to_add'], d['roles_to_remove'],
+                d['match_all'], d['undo_when_unmatched'],
+                replaces_rule_id=self.editing['id'] if self.editing else None)
         verb = {"unchanged": "No changes; the rule already does this",
                 "reenabled": "Saved (switched back to an earlier version of this rule)",
-                "created": "Saved"}[result["action"]]
+                "created": "Saved",
+                "combined": f"Combined with `{self.merge_into['rule_name'] if self.merge_into else ''}`"}[result["action"]]
         await interaction.response.edit_message(
             content=f"✅ {verb}:\n{describe(d, _role_mention(self.guild))}\n"
                     "-# Members are updated on their next role change and in the daily check; "

@@ -114,6 +114,7 @@ class Role(discord.Object):  # what RoleSelect defaults accept
     def __init__(self, rid):
         super().__init__(id=rid, type=discord.Role)
         self.name = NAMES.get(rid, f"r{rid}")
+        self.mention = f"<@&{rid}>"
 
 
 class Guild:
@@ -247,3 +248,85 @@ def test_configure_with_an_unused_trigger_role_starts_a_rule_with_it(monkeypatch
     resp = _configure(monkeypatch, [rule("b", [VERIFIED], add=[LVL0], rid=2)], trigger=Role(DONOR))
     assert resp.modal.editing is None
     assert [r.id for r in resp.modal.triggers.component.default_values] == [DONOR]
+
+
+# --- combining ----------------------------------------------------------------
+
+def test_saving_a_rule_that_matches_an_existing_one_offers_to_combine(monkeypatch):
+    from commands.permissions import modals
+    existing = rule("lvl", [11, 13], remove=[LVL0], rid=1)
+    monkeypatch.setattr(modals.db, "get_role_rules", lambda gid, *a, **k: [existing])
+    calls = []
+    monkeypatch.setattr(modals.db, "combine_role_rules",
+                        lambda *a, **k: calls.append((a, k)) or {"action": "created", "id": 2})
+
+    async def flow():
+        m = modals.AutomationRuleModal(Guild())
+        m.draft = lambda: {"trigger_role_ids": [VERIFIED], "roles_to_add": [], "roles_to_remove": [LVL0],
+                           "match_all": False, "undo_when_unmatched": False}
+        it = types.SimpleNamespace(response=Response())
+        await m.on_submit(it)
+        content, kw = it.response.sent[0]
+        assert "already does this" in content and "any of <@&11>, <@&13> or <@&1>" in content
+        view = kw["view"]
+        await view.save.callback(it)
+        return it
+    it = run(flow())
+    (args, kwargs), = calls
+    assert args[2] == [existing] and kwargs["extra_triggers"] == [VERIFIED]
+    assert "Combined with `lvl`" in it.response.edited[0]["content"]
+
+
+def test_all_or_undo_rules_are_not_offered_for_combining(monkeypatch):
+    from utils.role_rules import same_effect_rule
+    existing = rule("lvl", [11], remove=[LVL0], rid=1)
+    draft = {"trigger_role_ids": [VERIFIED, LVL5], "roles_to_add": [], "roles_to_remove": [LVL0],
+             "match_all": True, "undo_when_unmatched": False}
+    assert same_effect_rule([existing], draft) is None
+    assert same_effect_rule([existing], dict(draft, match_all=False)) is existing
+    # editing a rule never offers to combine it with itself
+    assert same_effect_rule([existing], dict(draft, match_all=False), exclude_id=1) is None
+
+
+def test_list_offers_combine_only_when_there_is_something_to_combine(monkeypatch):
+    from commands.permissions import automation_commands as ac
+
+    class Followup:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, **kw):
+            self.sent.append(kw)
+
+    def run_list(rules):
+        monkeypatch.setattr(ac.db, "get_role_rules", lambda gid, *a, **k: rules)
+        resp = types.SimpleNamespace(defer=lambda **k: asyncio.sleep(0))
+        it = types.SimpleNamespace(guild=Guild(), response=resp, followup=Followup())
+        group = ac.PermissionsAutomationGroup()
+        run(group.list_rules.callback(group, it))
+        return it.followup.sent
+
+    two = [rule("a", [11], remove=[LVL0], rid=1), rule("b", [13], remove=[LVL0], rid=2)]
+    assert isinstance(run_list(two)[-1].get("view"), ac.CombineRulesView)
+    assert "view" not in run_list(two[:1])[-1]
+
+
+def test_combine_button_previews_then_combines(monkeypatch):
+    from commands.permissions import automation_commands as ac
+    rules = [rule("a", [11], remove=[LVL0], rid=1), rule("b", [13], remove=[LVL0], rid=2),
+             rule("v", [VERIFIED], add=[LVL0], rid=3)]
+    monkeypatch.setattr(ac.db, "get_role_rules", lambda gid, *a, **k: rules)
+    combined = []
+    monkeypatch.setattr(ac.db, "combine_role_rules", lambda gid, name, rs: combined.append((name, rs)))
+
+    async def flow():
+        it = types.SimpleNamespace(guild=Guild(), response=Response())
+        await ac.CombineRulesView().start.callback(it)
+        content, kw = it.response.sent[0]
+        assert "Combine 2 rules into 1" in content and "any of <@&11> or <@&13>: remove <@&3>" in content
+        await kw["view"].confirm.callback(it)
+        return it
+    it = run(flow())
+    (name, rs), = combined
+    assert name == "lvl 1/lvl 3 -lvl 0" and [r["id"] for r in rs] == [1, 2]
+    assert "Combined 2 rules into 1" in it.response.edited[0]["content"]
