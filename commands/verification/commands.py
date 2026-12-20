@@ -8,7 +8,7 @@ from discord import app_commands
 
 from database import db
 from utils.guild_roles import can_use_verify_check, get_verified_role, get_verify_check_role_ids
-from utils.interaction_helpers import require_guild, send_error, send_info
+from utils.interaction_helpers import require_guild, send_error
 from commands.common import owner_or_permissions
 from utils.interaction_helpers import has_permission_or_owner, is_bot_owner
 from commands.verification.helpers import run_rules_reaction_cleanup, build_rules_check_embed
@@ -83,13 +83,10 @@ class RulesAgreementGroup(app_commands.Group):
         """The current setup (formerly /verify status), with a Stop tracking
         button for admins (formerly /verify clear)."""
         rules_messages = db.get_rules_agreement_messages(interaction.guild.id)
-        if not rules_messages:
-            await send_info(interaction, "Rules agreement tracking is not set up.\nAdministrators can use `/verify settings` to configure it.")
-            return
-
         embed = discord.Embed(
             title="📋 Rules Agreement Configuration",
-            description=f"Tracking {len(rules_messages)} message(s) for rules agreement.",
+            description=(f"Tracking {len(rules_messages)} message(s) for rules agreement." if rules_messages
+                         else "No rules messages are tracked yet. Admins add them in `/verify settings`."),
             color=discord.Color.blue(),
         )
 
@@ -110,7 +107,8 @@ class RulesAgreementGroup(app_commands.Group):
                 break
             embed.add_field(name=f"Message {i}", value=f"Channel: <#{msg_data['channel_id']}>\n[Jump to message]({msg_data.get('jump_url', '#')})", inline=False)
 
-        await interaction.response.send_message(embed=embed, view=VerifyStatusView(), ephemeral=True)
+        await interaction.response.send_message(embed=embed, view=VerifyStatusView() if rules_messages else None,
+                                                ephemeral=True)
 
     @app_commands.command(name="cleanup", description="Remove tracked rules reactions for verified and/or departed users (Admin only)")
     @app_commands.describe(dry_run="Preview counts only without removing reactions", include_verified="Include members with the configured verified role", include_departed="Include users no longer in the server")

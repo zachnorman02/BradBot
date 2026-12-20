@@ -140,13 +140,22 @@ def test_verify_settings_show_is_for_everyone_but_changes_need_admin(monkeypatch
     from commands.verification import commands as vc
     monkeypatch.setattr(vc, "has_permission_or_owner", AsyncMock(return_value=False))
     monkeypatch.setattr(vc.db, "get_rules_agreement_messages", lambda g: [])
+    monkeypatch.setattr(vc.db, "get_guild_setting", lambda g, k, d=None: d)
+    monkeypatch.setattr(vc, "get_verified_role", lambda g: None)
+    monkeypatch.setattr(vc, "get_verify_check_role_ids", lambda g: [])
     group = vc.RulesAgreementGroup()
     it = _verify_interaction(Member())
     run(group.get_command("settings").callback(group, it, show=False))
     assert "Only admins" in it.response.send_message.call_args[0][0]
+    # Nothing tracked yet: the setup still shows (who can use /verify check
+    # included), just without the Stop tracking button.
     it = _verify_interaction(Member())
+    it.guild.get_role = lambda rid: None
     run(group.get_command("settings").callback(group, it, show=True))
-    assert "not set up" in it.response.send_message.call_args[0][0]
+    kwargs = it.response.send_message.call_args.kwargs
+    fields = {f.name: f.value for f in kwargs["embed"].fields}
+    assert "No rules messages are tracked yet" in kwargs["embed"].description
+    assert fields["🔎 Who Can Use /verify check"] == "Everyone" and kwargs["view"] is None
 
 
 def test_departed_roles_button_is_admin_only(monkeypatch):

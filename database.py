@@ -1783,7 +1783,12 @@ class Database:
         """
         sig = self.role_rule_signature(trigger_role_ids, roles_to_add, roles_to_remove,
                                        match_all, undo_when_unmatched)
-        triggers, match_all, add, remove, undo = sig
+        _, match_all, _, _, undo = sig
+        # Keep the caller's order (the server's role order) for display; the
+        # signature above is order-independent for comparing rules.
+        def unique(ids):
+            return list(dict.fromkeys(ids or []))
+        triggers, add, remove = unique(trigger_role_ids), unique(roles_to_add), unique(roles_to_remove)
         if not triggers:
             raise ValueError("a rule needs at least one trigger role")
 

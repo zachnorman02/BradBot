@@ -128,10 +128,15 @@ class AutomationRuleModal(discord.ui.Modal, title="Auto-Role Rule"):
 
     def draft(self) -> dict:
         options = set(self.options.component.values)
+
+        def ordered(picker):
+            # The server's role order (highest first), not click order, so a
+            # rule's label and its sentence list roles the same way.
+            return [r.id for r in sorted(picker.component.values, key=lambda r: -getattr(r, "position", 0))]
         return {
-            'trigger_role_ids': [r.id for r in self.triggers.component.values],
-            'roles_to_add': [r.id for r in self.roles_to_add.component.values],
-            'roles_to_remove': [r.id for r in self.roles_to_remove.component.values],
+            'trigger_role_ids': ordered(self.triggers),
+            'roles_to_add': ordered(self.roles_to_add),
+            'roles_to_remove': ordered(self.roles_to_remove),
             'match_all': OPTION_ALL in options,
             'undo_when_unmatched': OPTION_UNDO in options,
         }
