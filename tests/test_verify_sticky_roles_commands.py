@@ -1,5 +1,6 @@
 """Unit tests for /verify sticky_roles (opens StickyRolesModal) and
-/verify departed_roles -- the admin-facing config/lookup side of sticky-role
+the "Roles when they last left" button on /verify check (formerly
+/verify departed_roles) -- the admin-facing config/lookup side of sticky-role
 reassignment (see commands/verification/sticky_roles.py for the automatic
 reassignment logic itself).
 
@@ -37,12 +38,6 @@ def _call_sticky_roles_command(interaction):
     group = RulesAgreementGroup()
     cmd = group.get_command("sticky_roles")
     return cmd.callback(group, interaction)
-
-
-def _call_departed_roles(interaction, user):
-    group = RulesAgreementGroup()
-    cmd = group.get_command("departed_roles")
-    return cmd.callback(group, interaction, user)
 
 
 def test_sticky_roles_command_opens_the_modal_prefilled_with_current_roles():
@@ -109,23 +104,18 @@ def test_sticky_roles_modal_reports_no_changes():
 
 
 def test_departed_roles_reports_no_snapshot():
-    guild = SimpleNamespace(id=1)
-    interaction = _interaction(guild)
+    import commands.verification.views as views
     target = SimpleNamespace(id=5, mention="<@5>")
-    with patch.object(verification_commands.db, "get_member_departure_roles", return_value=[]):
-        _run(_call_departed_roles(interaction, target))
-        text = interaction.response.send_message.call_args[0][0]
-        assert "No departure role snapshot" in text
+    with patch.object(views.db, "get_member_departure_roles", return_value=[]):
+        assert "No departure role snapshot" in views.departed_roles_text(SimpleNamespace(id=1), target)
 
 
 def test_departed_roles_lists_the_snapshotted_roles():
+    import commands.verification.views as views
     donor = _role(20, "Donor")
     guild = SimpleNamespace(id=1, get_role=lambda rid: donor if rid == 20 else None)
-    interaction = _interaction(guild)
     target = SimpleNamespace(id=5, mention="<@5>")
     rows = [{"role_id": 20, "role_name": "Donor", "left_at": "2026-01-01"}]
-    with patch.object(verification_commands.db, "get_member_departure_roles", return_value=rows):
-        _run(_call_departed_roles(interaction, target))
-        text = interaction.response.send_message.call_args[0][0]
-        assert donor.mention in text
-        assert "2026-01-01" in text
+    with patch.object(views.db, "get_member_departure_roles", return_value=rows):
+        text = views.departed_roles_text(guild, target)
+    assert donor.mention in text and "2026-01-01" in text

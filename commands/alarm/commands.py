@@ -9,28 +9,41 @@ from utils.logger import logger
 from utils.interaction_helpers import send_error, require_guild
 from commands.alarm.helpers import ALARM_TASKS
 from commands.alarm.modals import AlarmSetModal
+from utils.embeds import build_line_report
+from utils.paged_select import PagedSelectView
 
 
-async def alarm_id_autocomplete(interaction: discord.Interaction, current: str):
-    """Suggests this guild's scheduled alarms by message instead of making
-    you run /alarm list and type an id back in. Always offers 'all' first."""
-    if not interaction.guild:
-        return []
-    try:
-        rows = db.get_alarms_for_guild(interaction.guild.id)
-    except Exception:
-        rows = []
-    current_lower = (current or "").lower()
-    choices = []
-    if not current_lower or current_lower in "all":
-        choices.append(app_commands.Choice(name="all (cancel every alarm)", value="all"))
-    for r in rows:
-        aid, msg = r[0], r[4]
-        label = f"{aid}: {msg or '(no message)'}"[:100]
-        if current_lower and current_lower not in label.lower() and current_lower not in str(aid):
+def cancel_alarms(guild_id: int, alarm_ids) -> int:
+    """Stop and delete alarms of this guild; returns how many were found."""
+    known = {str(r[0]) for r in db.get_alarms_for_guild(guild_id)}
+    count = 0
+    for aid in alarm_ids:
+        if str(aid) not in known:
             continue
-        choices.append(app_commands.Choice(name=label, value=str(aid)))
-    return choices[:25]
+        task = ALARM_TASKS.pop(aid, None) or ALARM_TASKS.pop(str(aid), None)
+        if task:
+            task.cancel()
+        try:
+            db.delete_alarm(aid)
+        except Exception as e:
+            logger.error(f"Failed to delete alarm {aid}: {e}")
+        count += 1
+    return count
+
+
+def alarm_cancel_view(guild_id: int, rows) -> PagedSelectView:
+    options = [discord.SelectOption(label="Cancel all alarms", value="all", emoji="🗑️")]
+    options += [discord.SelectOption(label=f"{r[0]}: {r[4] or '(no message)'}"[:100], value=str(r[0]),
+                                     description=f"Fires at {r[10]}"[:100]) for r in rows]
+
+    async def on_pick(interaction: discord.Interaction, value: str):
+        ids = [r[0] for r in db.get_alarms_for_guild(guild_id)] if value == "all" else [value]
+        count = cancel_alarms(guild_id, ids)
+        text = (f"Cancelled {count} alarm(s)." if value == "all"
+                else f"Cancelled alarm `{value}`." if count else "That alarm already fired or was cancelled.")
+        await interaction.response.edit_message(content=text, view=None)
+
+    return PagedSelectView(options, on_pick, "Pick an alarm to cancel...")
 
 
 class AlarmGroup(app_commands.Group):
@@ -50,7 +63,7 @@ class AlarmGroup(app_commands.Group):
             return
         await interaction.response.send_modal(AlarmSetModal(channel or interaction.channel, tts, tone, alternate, repeat))
 
-    @app_commands.command(name='list', description='List scheduled alarms for this server')
+    @app_commands.command(name='list', description='List scheduled alarms for this server, and cancel them')
     async def list(self, interaction: discord.Interaction):
         if not await require_guild(interaction):
             return
@@ -94,50 +107,12 @@ class AlarmGroup(app_commands.Group):
             flagstr = f" [{', '.join(flags)}]" if flags else ''
             lines.append(f'`{aid}` -> {msg or "(no message)"}{flagstr} (fires at {fire_at})')
 
-        await interaction.response.send_message('\n'.join(lines), ephemeral=True)
-
-    @app_commands.command(name='cancel', description='Cancel a scheduled alarm by id')
-    @app_commands.describe(id='Alarm id to cancel (use /alarm list to see ids). Use `all` to cancel all alarms for this guild')
-    @app_commands.autocomplete(id=alarm_id_autocomplete)
-    async def cancel(self, interaction: discord.Interaction, id: str):
-        if not await require_guild(interaction):
-            return
-
-        if id == 'all':
-            try:
-                rows = db.get_alarms_for_guild(interaction.guild.id)
-            except Exception:
-                rows = []
-            count = 0
-            for r in rows:
-                aid = r[0]
-                t = ALARM_TASKS.pop(aid, None)
-                if t:
-                    t.cancel()
-                try:
-                    db.delete_alarm(aid)
-                except Exception:
-                    pass
-                count += 1
-            await interaction.response.send_message(f'Cancelled {count} alarm(s).', ephemeral=True)
-            return
-
-        try:
-            row = db.execute_query('SELECT id FROM app.alarms WHERE id = %s AND guild_id = %s', (id, interaction.guild.id))
-            if not row:
-                await interaction.response.send_message('Alarm id not found.', ephemeral=True)
-                return
-        except Exception as e:
-            logger.error(f"DB error cancelling alarm: {e}")
-            await send_error(interaction, f'DB error: {e}')
-            return
-
-        t = ALARM_TASKS.pop(id, None)
-        if t:
-            t.cancel()
-        try:
-            db.delete_alarm(id)
-        except Exception:
-            pass
-
-        await interaction.response.send_message(f'Cancelled alarm `{id}`.', ephemeral=True)
+        # Also covers the former /alarm cancel command: pick one below.
+        embeds = build_line_report(lines, title="⏰ Scheduled Alarms", heading="Alarms",
+                                   footer="Pick an alarm below to cancel it.")
+        await interaction.response.send_message(embed=embeds[0], view=alarm_cancel_view(interaction.guild.id, rows)
+                                                if len(embeds) == 1 else None, ephemeral=True)
+        for i, embed in enumerate(embeds[1:], 1):
+            last = i == len(embeds) - 1
+            await interaction.followup.send(embed=embed, ephemeral=True,
+                                            **({"view": alarm_cancel_view(interaction.guild.id, rows)} if last else {}))

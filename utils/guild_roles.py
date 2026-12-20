@@ -72,3 +72,29 @@ def set_unverified_role(guild_id: int, role) -> None:
 
 def set_verification_category(guild_id: int, category) -> None:
     _save(guild_id, CATEGORY, category)
+
+
+# Who may run /verify check besides admins (e.g. ticket mods without admin).
+# Empty = anyone, which is how it worked before this setting existed.
+VERIFY_CHECK_ROLES_KEY = "verify_check_role_ids"
+
+
+def get_verify_check_role_ids(guild_id: int) -> list[int]:
+    raw = db.get_guild_setting(guild_id, VERIFY_CHECK_ROLES_KEY, "") or ""
+    return [int(x) for x in raw.split(",") if x.strip().isdigit()]
+
+
+def set_verify_check_role_ids(guild_id: int, role_ids) -> None:
+    db.set_guild_setting(guild_id, VERIFY_CHECK_ROLES_KEY, ",".join(str(r) for r in role_ids))
+
+
+def can_use_verify_check(member, guild_id: int) -> bool:
+    """Admins always; otherwise anyone when no roles are picked, else members
+    holding one of the picked roles. (The bot owner is checked separately.)"""
+    allowed = get_verify_check_role_ids(guild_id)
+    if not allowed:
+        return True
+    perms = getattr(member, "guild_permissions", None)
+    if perms and perms.administrator:
+        return True
+    return any(r.id in allowed for r in getattr(member, "roles", []))

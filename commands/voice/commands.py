@@ -262,42 +262,41 @@ class VoiceGroup(app_commands.Group):
             except Exception:
                 pass
 
-    @app_commands.command(name="show_tts_options", description="Show all available options for TTS parameters")
-    async def show_tts_options(self, interaction: discord.Interaction):
-        options_message = (
-            "**TTS Parameter Options:**\n\n"
-            f"**Engines:** {', '.join(TTS_ENGINES)}\n"
-            f"**Languages:** {', '.join(TTS_LANGUAGES)}\n"
-            f"**Voices:** {', '.join(AVAILABLE_VOICES)}"
-        )
-        await interaction.response.send_message(options_message, ephemeral=True)
-
-    @app_commands.command(name="filter_voices", description="Filter available voices by language, engine, or gender")
-    @app_commands.describe(language="Optional: Language code to filter by (e.g., 'en-GB')", engine="Optional: Engine to filter by (e.g., 'neural')", gender="Optional: Voice gender to filter by (male/female)")
+    @app_commands.command(name="tts_options", description="Show TTS engines, languages and voices; filter voices by language, engine or gender")
+    @app_commands.describe(language="Optional: Language code to filter voices by (e.g., 'en-GB')",
+                           engine="Optional: Engine to filter voices by (e.g., 'neural')",
+                           gender="Optional: Voice gender to filter by")
     @app_commands.choices(gender=[
         app_commands.Choice(name="Male", value="Male"),
         app_commands.Choice(name="Female", value="Female"),
     ])
-    async def filter_voices(self, interaction: discord.Interaction, language: str = None, engine: str = None, gender: app_commands.Choice[str] = None):
+    async def tts_options(self, interaction: discord.Interaction, language: str = None, engine: str = None,
+                          gender: app_commands.Choice[str] = None):
+        """No filters: every option for /voice tts (formerly show_tts_options).
+        With filters: matching Polly voices (formerly filter_voices)."""
+        if not (language or engine or gender):
+            text = ("**TTS Parameter Options:**\n\n"
+                    f"**Engines:** {', '.join(TTS_ENGINES)}\n"
+                    f"**Languages:** {', '.join(TTS_LANGUAGES)}\n"
+                    f"**Voices:** {', '.join(AVAILABLE_VOICES)}\n\n"
+                    "-# Add language, engine or gender to see which voices match.")
+            await interaction.response.send_message(text[:2000], ephemeral=True)
+            return
         try:
             polly_client = boto3.client('polly', region_name='us-east-1')
-
-            params = {}
-            if engine:
-                params['Engine'] = engine
-            response = polly_client.describe_voices(**params)
-            voices = response.get('Voices', [])
-
+            params = {'Engine': engine} if engine else {}
+            voices = polly_client.describe_voices(**params).get('Voices', [])
             if language:
-                voices = [voice for voice in voices if voice['LanguageCode'] == language]
+                voices = [v for v in voices if v['LanguageCode'] == language]
             if gender:
-                voices = [voice for voice in voices if voice.get('Gender') == gender.value]
-
+                voices = [v for v in voices if v.get('Gender') == gender.value]
             if not voices:
                 await interaction.response.send_message("❌ No voices found for the given parameters.", ephemeral=True)
                 return
-
-            filtered_voices = [f"{voice['Name']} ({voice['Gender']}) - {voice['LanguageName']}" for voice in voices]
-            await interaction.response.send_message("**Available Voices:**\n" + "\n".join(filtered_voices), ephemeral=True)
+            lines = [f"{v['Name']} ({v['Gender']}) - {v['LanguageName']}" for v in voices]
+            text = "**Available Voices:**\n" + "\n".join(lines)
+            if len(text) > 2000:
+                text = text[:1980].rsplit("\n", 1)[0] + "\n…(narrow the filters)"
+            await interaction.response.send_message(text, ephemeral=True)
         except Exception as e:
             await interaction.response.send_message(f"❌ Failed to fetch voices: {e}", ephemeral=True)

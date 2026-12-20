@@ -23,6 +23,93 @@ DENY_OVERWRITE_FIELDS = (
 )
 
 
+async def run_restriction_apply(interaction: discord.Interaction, channel=None):
+    """Bring member overwrites in line with the channel restrictions (all
+    channels, or one). Run from the buttons under /permissions channel
+    restriction_list (formerly its own restriction_apply command)."""
+    import asyncio
+    from collections import defaultdict
+
+    if channel:
+        await interaction.response.send_message(f"🔄 Applying channel restrictions to {channel.mention}...", ephemeral=True)
+    else:
+        await interaction.response.send_message("🔄 Applying channel restrictions to all members...", ephemeral=True)
+
+    try:
+        restrictions = db.get_channel_restrictions(interaction.guild.id)
+        if channel:
+            restrictions = [r for r in restrictions if r['channel_id'] == channel.id]
+        if not restrictions:
+            await interaction.followup.send("❌ No restrictions configured for that filter.", ephemeral=True)
+            return
+
+        results = {'blocked': 0, 'unblocked': 0, 'errors': []}
+        changes_applied = 0
+
+        by_channel = defaultdict(list)
+        for r in restrictions:
+            by_channel[r['channel_id']].append({'role_id': r['blocking_role_id'], 'mode': r.get('mode', 'block')})
+
+        for channel_id, channel_restrictions in by_channel.items():
+            channel_obj = interaction.guild.get_channel(channel_id)
+            if not channel_obj:
+                results['errors'].append(f"Channel {channel_id} not found")
+                continue
+
+            for member in interaction.guild.members:
+                if member.bot:
+                    continue
+                member_role_ids = {r.id for r in member.roles}
+                matches_rule = False
+                for entry in channel_restrictions:
+                    has_role = entry['role_id'] in member_role_ids
+                    if entry.get('mode', 'block') == 'block' and has_role:
+                        matches_rule = True
+                        break
+                    if entry.get('mode') == 'require' and not has_role:
+                        matches_rule = True
+                        break
+
+                # Only worth enforcing with a per-member overwrite if
+                # they'd otherwise be able to see the channel at all --
+                # denying someone who already can't see it for an
+                # unrelated reason (e.g. missing a "stealth" role this
+                # channel requires) is a wasted API call and overwrite
+                # entry. Short-circuits on matches_rule, so this only
+                # runs the extra permission check for members a rule
+                # actually applies to.
+                should_block = matches_rule and member_sees_channel_via_roles(channel_obj, member)
+
+                try:
+                    overwrite = channel_obj.overwrites_for(member)
+                    if should_block and overwrite.view_channel is not False:
+                        await channel_obj.set_permissions(member, view_channel=False, reason="Channel restriction enforcement")
+                        results['blocked'] += 1
+                        changes_applied += 1
+                    elif not should_block and overwrite.view_channel is False:
+                        await channel_obj.set_permissions(member, overwrite=None, reason="Removing channel restriction")
+                        results['unblocked'] += 1
+                        changes_applied += 1
+
+                    if changes_applied and changes_applied % 10 == 0:
+                        await asyncio.sleep(0.25)
+                except Exception as e:
+                    results['errors'].append(f"{member.display_name}: {str(e)[:50]}")
+
+        embed = discord.Embed(title="✅ Channel Restrictions Applied", color=discord.Color.green())
+        embed.add_field(name="📊 Results", value=f"Blocked: {results['blocked']}\nUnblocked: {results['unblocked']}", inline=False)
+        if results['errors']:
+            error_text = "\n".join(results['errors'][:5])
+            if len(results['errors']) > 5:
+                error_text += f"\n... and {len(results['errors']) - 5} more"
+            embed.add_field(name="⚠️ Errors", value=error_text, inline=False)
+
+        await interaction.followup.send(embed=embed, view=ChannelRestrictionListView(interaction.guild), ephemeral=True)
+    except Exception as e:
+        logger.error(f"Error in restriction_apply: {e}")
+        await interaction.followup.send(f"❌ Error: {str(e)[:200]}", ephemeral=True)
+
+
 class PermissionsChannelGroup(GuildOnlyGroup):
     """Per-user overwrites and role-based restriction rules for channels."""
 
@@ -69,98 +156,12 @@ class PermissionsChannelGroup(GuildOnlyGroup):
             db.init_pool()
         await interaction.response.send_modal(ChannelRestrictionModal(channel=channel))
 
-    @app_commands.command(name="restriction_list", description="List all role-based channel restrictions")
+    @app_commands.command(name="restriction_list", description="List role-based channel restrictions, and apply them to members")
     @app_commands.default_permissions(administrator=True)
     async def restriction_list(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         embed = build_channel_restrictions_embed(interaction.guild)
-        await interaction.followup.send(embed=embed, view=ChannelRestrictionListView(interaction.guild))
-
-    @app_commands.command(name="restriction_apply", description="Apply configured channel restrictions to current members")
-    @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(channel="Limit to this channel only (optional)")
-    async def restriction_apply(self, interaction: discord.Interaction, channel: discord.abc.GuildChannel = None):
-        import asyncio
-        from collections import defaultdict
-
-        if channel:
-            await interaction.response.send_message(f"🔄 Applying channel restrictions to {channel.mention}...", ephemeral=True)
-        else:
-            await interaction.response.send_message("🔄 Applying channel restrictions to all members...", ephemeral=True)
-
-        try:
-            restrictions = db.get_channel_restrictions(interaction.guild.id)
-            if channel:
-                restrictions = [r for r in restrictions if r['channel_id'] == channel.id]
-            if not restrictions:
-                await interaction.followup.send("❌ No restrictions configured for that filter.", ephemeral=True)
-                return
-
-            results = {'blocked': 0, 'unblocked': 0, 'errors': []}
-            changes_applied = 0
-
-            by_channel = defaultdict(list)
-            for r in restrictions:
-                by_channel[r['channel_id']].append({'role_id': r['blocking_role_id'], 'mode': r.get('mode', 'block')})
-
-            for channel_id, channel_restrictions in by_channel.items():
-                channel_obj = interaction.guild.get_channel(channel_id)
-                if not channel_obj:
-                    results['errors'].append(f"Channel {channel_id} not found")
-                    continue
-
-                for member in interaction.guild.members:
-                    if member.bot:
-                        continue
-                    member_role_ids = {r.id for r in member.roles}
-                    matches_rule = False
-                    for entry in channel_restrictions:
-                        has_role = entry['role_id'] in member_role_ids
-                        if entry.get('mode', 'block') == 'block' and has_role:
-                            matches_rule = True
-                            break
-                        if entry.get('mode') == 'require' and not has_role:
-                            matches_rule = True
-                            break
-
-                    # Only worth enforcing with a per-member overwrite if
-                    # they'd otherwise be able to see the channel at all --
-                    # denying someone who already can't see it for an
-                    # unrelated reason (e.g. missing a "stealth" role this
-                    # channel requires) is a wasted API call and overwrite
-                    # entry. Short-circuits on matches_rule, so this only
-                    # runs the extra permission check for members a rule
-                    # actually applies to.
-                    should_block = matches_rule and member_sees_channel_via_roles(channel_obj, member)
-
-                    try:
-                        overwrite = channel_obj.overwrites_for(member)
-                        if should_block and overwrite.view_channel is not False:
-                            await channel_obj.set_permissions(member, view_channel=False, reason="Channel restriction enforcement")
-                            results['blocked'] += 1
-                            changes_applied += 1
-                        elif not should_block and overwrite.view_channel is False:
-                            await channel_obj.set_permissions(member, overwrite=None, reason="Removing channel restriction")
-                            results['unblocked'] += 1
-                            changes_applied += 1
-
-                        if changes_applied and changes_applied % 10 == 0:
-                            await asyncio.sleep(0.25)
-                    except Exception as e:
-                        results['errors'].append(f"{member.display_name}: {str(e)[:50]}")
-
-            embed = discord.Embed(title="✅ Channel Restrictions Applied", color=discord.Color.green())
-            embed.add_field(name="📊 Results", value=f"Blocked: {results['blocked']}\nUnblocked: {results['unblocked']}", inline=False)
-            if results['errors']:
-                error_text = "\n".join(results['errors'][:5])
-                if len(results['errors']) > 5:
-                    error_text += f"\n... and {len(results['errors']) - 5} more"
-                embed.add_field(name="⚠️ Errors", value=error_text, inline=False)
-
-            await interaction.followup.send(embed=embed, view=ChannelRestrictionListView(interaction.guild))
-        except Exception as e:
-            logger.error(f"Error in restriction_apply: {e}")
-            await interaction.followup.send(f"❌ Error: {str(e)[:200]}", ephemeral=True)
+        await interaction.followup.send(embed=embed, view=ChannelRestrictionListView(interaction.guild), ephemeral=True)
 
     @app_commands.command(name="visibility", description="Check which channels a user or role can/can't see")
     @app_commands.default_permissions(administrator=True)

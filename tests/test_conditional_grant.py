@@ -1,41 +1,23 @@
-"""Unit tests for /permissions conditional grant -- the merge of the old
-set_eligibility(True) + assign into one step. grant marks the user eligible
-itself now (no separate "mark eligible first" command required), but should
-otherwise preserve assign's override/blocking/deferral behavior exactly.
-
-Calls the command's underlying callback directly with lightweight fakes, no
-pytest-asyncio dependency: asyncio.run() per test, same pattern as the rest
-of this suite.
+"""Conditional-role actions behind /permissions conditional member's buttons
+(formerly the grant / revoke / set_override commands). Grant marks the user
+eligible itself, and keeps the override / blocking / deferral behaviour.
 """
 import asyncio
 import os
 import sys
+import types
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import commands.permissions.conditional_commands as conditional_commands
-from commands.permissions.conditional_commands import PermissionsConditionalGroup
+import commands.permissions.conditional_actions as actions  # noqa: E402
+
+ACTOR = SimpleNamespace(id=1, display_name="Actor")
 
 
 def _run(coro):
     return asyncio.run(coro)
-
-
-def _call_grant(interaction, user, role):
-    group = PermissionsConditionalGroup()
-    cmd = group.get_command("grant")
-    return cmd.callback(group, interaction, user, role)
-
-
-def _interaction(guild):
-    return SimpleNamespace(
-        guild=guild,
-        user=SimpleNamespace(id=1, display_name="Actor"),
-        response=SimpleNamespace(defer=AsyncMock()),
-        followup=SimpleNamespace(send=AsyncMock()),
-    )
 
 
 def _role(role_id, name="role"):
@@ -43,93 +25,111 @@ def _role(role_id, name="role"):
 
 
 def _guild(roles_by_id):
-    return SimpleNamespace(id=1, get_role=lambda rid: roles_by_id.get(rid))
+    return SimpleNamespace(id=1, get_role=lambda rid: roles_by_id.get(rid), get_member=lambda uid: None)
+
+
+def _cfg(blocking=(), deferral=()):
+    return {"blocking_role_ids": list(blocking), "deferral_role_ids": list(deferral)}
 
 
 def test_grant_errors_when_role_not_configured():
-    role = _role(10)
-    guild = _guild({})
-    interaction = _interaction(guild)
     user = SimpleNamespace(id=20, mention="<@20>", roles=[])
-
-    with patch.object(conditional_commands.db, "get_conditional_role_config", return_value=None), \
-         patch.object(conditional_commands, "send_error") as send_error_mock, \
-         patch.object(conditional_commands.db, "mark_conditional_role_eligible") as mark_mock:
-        _run(_call_grant(interaction, user, role))
-
-    send_error_mock.assert_awaited_once()
+    with patch.object(actions.db, "get_conditional_role_config", return_value=None), \
+         patch.object(actions.db, "mark_conditional_role_eligible") as mark_mock:
+        out = _run(actions.grant(_guild({}), user, _role(10), ACTOR))
+    assert "not configured" in out
     mark_mock.assert_not_called()
 
 
 def test_grant_with_active_override_force_adds_without_marking_eligible():
-    role = _role(10)
-    guild = _guild({})
-    interaction = _interaction(guild)
     user = SimpleNamespace(id=20, mention="<@20>", roles=[], add_roles=AsyncMock())
-
-    with patch.object(conditional_commands.db, "get_conditional_role_config", return_value={"blocking_role_ids": [], "deferral_role_ids": []}), \
-         patch.object(conditional_commands.db, "has_conditional_role_override", return_value=True), \
-         patch.object(conditional_commands.db, "unmark_conditional_role_eligible") as unmark_mock, \
-         patch.object(conditional_commands.db, "mark_conditional_role_eligible") as mark_mock, \
-         patch.object(conditional_commands, "send_success") as send_success_mock:
-        _run(_call_grant(interaction, user, role))
-
+    with patch.object(actions.db, "get_conditional_role_config", return_value=_cfg()), \
+         patch.object(actions.db, "has_conditional_role_override", return_value=True), \
+         patch.object(actions.db, "unmark_conditional_role_eligible") as unmark_mock, \
+         patch.object(actions.db, "mark_conditional_role_eligible") as mark_mock:
+        out = _run(actions.grant(_guild({}), user, _role(10), ACTOR))
     user.add_roles.assert_awaited_once()
     unmark_mock.assert_called_once()
-    mark_mock.assert_not_called()  # override path never touches the eligibility flag
-    send_success_mock.assert_awaited_once()
+    mark_mock.assert_not_called()
+    assert "Override active" in out
 
 
 def test_grant_marks_eligible_even_when_blocked():
-    blocking_role = _role(99)
-    role = _role(10)
-    guild = _guild({99: blocking_role})
-    interaction = _interaction(guild)
-    user = SimpleNamespace(id=20, mention="<@20>", roles=[blocking_role], add_roles=AsyncMock())
-
-    with patch.object(conditional_commands.db, "get_conditional_role_config", return_value={"blocking_role_ids": [99], "deferral_role_ids": []}), \
-         patch.object(conditional_commands.db, "has_conditional_role_override", return_value=False), \
-         patch.object(conditional_commands.db, "mark_conditional_role_eligible") as mark_mock, \
-         patch.object(conditional_commands, "send_error") as send_error_mock:
-        _run(_call_grant(interaction, user, role))
-
-    mark_mock.assert_called_once()  # eligibility is still recorded...
-    user.add_roles.assert_not_awaited()  # ...but the role is withheld
-    send_error_mock.assert_awaited_once()
-    assert "blocking roles" in send_error_mock.call_args[0][1]
+    blocking = _role(99)
+    user = SimpleNamespace(id=20, mention="<@20>", roles=[blocking], add_roles=AsyncMock())
+    with patch.object(actions.db, "get_conditional_role_config", return_value=_cfg(blocking=[99])), \
+         patch.object(actions.db, "has_conditional_role_override", return_value=False), \
+         patch.object(actions.db, "mark_conditional_role_eligible") as mark_mock:
+        out = _run(actions.grant(_guild({99: blocking}), user, _role(10), ACTOR))
+    mark_mock.assert_called_once()
+    user.add_roles.assert_not_awaited()
+    assert "blocking role" in out and "<@&99>" in out
 
 
 def test_grant_defers_when_user_has_deferral_role():
-    deferral_role = _role(55, "Pending")
-    role = _role(10)
-    guild = _guild({55: deferral_role})
-    interaction = _interaction(guild)
-    user = SimpleNamespace(id=20, mention="<@20>", roles=[deferral_role], add_roles=AsyncMock())
-
-    with patch.object(conditional_commands.db, "get_conditional_role_config", return_value={"blocking_role_ids": [], "deferral_role_ids": [55]}), \
-         patch.object(conditional_commands.db, "has_conditional_role_override", return_value=False), \
-         patch.object(conditional_commands.db, "mark_conditional_role_eligible") as mark_mock:
-        _run(_call_grant(interaction, user, role))
-
+    deferral = _role(55, "Pending")
+    user = SimpleNamespace(id=20, mention="<@20>", roles=[deferral], add_roles=AsyncMock())
+    with patch.object(actions.db, "get_conditional_role_config", return_value=_cfg(deferral=[55])), \
+         patch.object(actions.db, "has_conditional_role_override", return_value=False), \
+         patch.object(actions.db, "mark_conditional_role_eligible") as mark_mock:
+        out = _run(actions.grant(_guild({55: deferral}), user, _role(10), ACTOR))
     user.add_roles.assert_not_awaited()
-    # Called twice: the unconditional up-front mark, then again with deferred notes.
-    assert mark_mock.call_count == 2
-    interaction.followup.send.assert_awaited_once()
-    assert "deferred" in interaction.followup.send.call_args[0][0].lower()
+    assert mark_mock.call_count == 2 and "deferred" in out.lower() and "Pending" in out
 
 
 def test_grant_succeeds_and_adds_role_when_clear():
-    role = _role(10)
-    guild = _guild({})
-    interaction = _interaction(guild)
     user = SimpleNamespace(id=20, mention="<@20>", roles=[], add_roles=AsyncMock())
-
-    with patch.object(conditional_commands.db, "get_conditional_role_config", return_value={"blocking_role_ids": [], "deferral_role_ids": []}), \
-         patch.object(conditional_commands.db, "has_conditional_role_override", return_value=False), \
-         patch.object(conditional_commands.db, "mark_conditional_role_eligible") as mark_mock, \
-         patch.object(conditional_commands, "send_success") as send_success_mock:
-        _run(_call_grant(interaction, user, role))
-
+    with patch.object(actions.db, "get_conditional_role_config", return_value=_cfg()), \
+         patch.object(actions.db, "has_conditional_role_override", return_value=False), \
+         patch.object(actions.db, "mark_conditional_role_eligible") as mark_mock:
+        out = _run(actions.grant(_guild({}), user, _role(10), ACTOR))
     user.add_roles.assert_awaited_once()
-    assert mark_mock.call_count == 2  # up-front mark + "Assigned directly by admin" notes
-    send_success_mock.assert_awaited_once()
+    assert mark_mock.call_count == 2 and out.startswith("✅")
+
+
+def test_override_on_assigns_and_unmarks_off_just_disables():
+    role = _role(10)
+    user = SimpleNamespace(id=20, mention="<@20>", roles=[], add_roles=AsyncMock())
+    with patch.object(actions.db, "set_conditional_role_override") as set_mock, \
+         patch.object(actions.db, "unmark_conditional_role_eligible") as unmark_mock:
+        on = _run(actions.set_override(_guild({}), user, role, True, ACTOR))
+        off = _run(actions.set_override(_guild({}), user, role, False, ACTOR))
+    assert [c.args[3] for c in set_mock.call_args_list] == [True, False]
+    user.add_roles.assert_awaited_once()
+    unmark_mock.assert_called_once()
+    assert "Role assigned" in on and "disabled" in off
+
+
+def test_member_status_reports_blocking_and_override():
+    blocking = _role(99)
+    role = _role(10)
+    user = SimpleNamespace(id=20, mention="<@20>", roles=[blocking])
+    with patch.object(actions.db, "get_conditional_role_config", return_value=_cfg(blocking=[99])), \
+         patch.object(actions.db, "has_conditional_role_override", return_value=True), \
+         patch.object(actions.db, "is_conditional_role_eligible", return_value=False):
+        text, override = actions.member_status(_guild({99: blocking}), user, role)
+    assert override is True and "Override (ignores blocking/deferral): on" in text and "<@&99>" in text
+
+
+# --- the member panel -----------------------------------------------------------
+
+def test_member_panel_buttons_refresh_the_status(monkeypatch):
+    import discord
+    from commands.permissions import views
+    role = _role(10)
+    user = SimpleNamespace(id=20, mention="<@20>", roles=[], add_roles=AsyncMock())
+    guild = _guild({})
+    calls = []
+    monkeypatch.setattr(actions, "grant", lambda g, u, r, a: asyncio.sleep(0, result="✅ granted"))
+    monkeypatch.setattr(actions, "member_status", lambda g, u, r: (calls.append(1) or "STATUS", True))
+    edits = []
+
+    async def flow():
+        view = views.ConditionalMemberView(guild, user, role, override_on=False)
+        assert view.override.label == "Turn override on"
+        it = SimpleNamespace(user=ACTOR, response=SimpleNamespace(defer=AsyncMock()),
+                             edit_original_response=AsyncMock(side_effect=lambda **k: edits.append(k)))
+        await view.grant.callback(it)
+    _run(flow())
+    assert edits[0]["content"] == "STATUS\n\n✅ granted"
+    assert edits[0]["view"].override.label == "Turn override off"  # rebuilt from fresh status

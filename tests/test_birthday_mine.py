@@ -1,4 +1,4 @@
-"""Unit tests for /birthday view -- get_birthday existed in database.py
+"""Unit tests for /birthday list user:... (formerly /birthday view) -- get_birthday existed in database.py
 since the very first birthday commit but was never wired to a command, so
 there was no way to check a birthday (your own or someone else's) without
 re-setting it. Viewing is open to everyone, same as /birthday list/month/
@@ -29,9 +29,10 @@ def _interaction(user_id=2):
 
 
 def _call_view(interaction, user=None):
+    # /birthday view is now /birthday list user:<member> (yourself included).
     group = BirthdayGroup()
-    cmd = group.get_command("view")
-    return cmd.callback(group, interaction, user)
+    cmd = group.get_command("list")
+    return cmd.callback(group, interaction, user or interaction.user)
 
 
 def test_view_shows_your_own_formatted_birthday_when_set():

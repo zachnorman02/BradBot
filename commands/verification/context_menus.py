@@ -27,7 +27,7 @@ async def track_rules_message_ctx(interaction: discord.Interaction, message: dis
     await send_success(
         interaction,
         f"Now tracking reactions on [that message]({message.jump_url}) for rules agreement.\n"
-        f"({len(existing)} message(s) tracked in total -- see `/verify status`.)",
+        f"({len(existing)} message(s) tracked in total -- see `/verify settings show:True`.)",
     )
 
 
@@ -49,5 +49,5 @@ async def untrack_rules_message_ctx(interaction: discord.Interaction, message: d
     await send_success(
         interaction,
         f"Stopped tracking that message for rules agreement.\n"
-        f"({len(remaining)} message(s) still tracked -- see `/verify status`.)",
+        f"({len(remaining)} message(s) still tracked -- see `/verify settings show:True`.)",
     )

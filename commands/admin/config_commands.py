@@ -18,6 +18,7 @@ class AdminConfigGroup(GuildOnlyGroup):
     @app_commands.command(name="counting_config", description="Configure counting channel and penalty role")
     @app_commands.describe(
         channel="Channel to use for counting",
+        next_number="Set the next number users should post (instead of configuring)",
         disable="Disable counting in this server",
     )
     @app_commands.default_permissions(administrator=True)
@@ -25,9 +26,24 @@ class AdminConfigGroup(GuildOnlyGroup):
         self,
         interaction: discord.Interaction,
         channel: discord.TextChannel | None = None,
+        next_number: int | None = None,
         disable: bool = False,
     ):
-        """Set or disable the counting channel and penalty role."""
+        """Set or disable the counting channel and penalty role, or set the
+        next expected number (formerly counting_set_number)."""
+        if next_number is not None:
+            if channel or disable:
+                await send_error(interaction, "Set the next number on its own, without a channel or disable.")
+                return
+            await interaction.response.defer(ephemeral=True)
+            if not db.get_counting_config(interaction.guild.id):
+                await send_error(interaction, "Counting is not configured. Run `/admin config counting_config` with a channel first.")
+                return
+            number = max(1, next_number)
+            db.set_counting_number(interaction.guild.id, number)
+            await send_success(interaction, f"Counting set. Next expected number is now **{number}**.")
+            return
+
         if disable:
             await interaction.response.defer(ephemeral=True)
             if not db.connection_pool:
@@ -44,21 +60,6 @@ class AdminConfigGroup(GuildOnlyGroup):
             db.init_pool()
         existing = db.get_counting_config(interaction.guild.id)
         await interaction.response.send_modal(CountingConfigModal(channel=channel, existing=existing))
-
-    @app_commands.command(name="counting_set_number", description="Set the next expected counting number")
-    @app_commands.describe(number="The next number users should post")
-    @app_commands.default_permissions(administrator=True)
-    async def counting_set_number(self, interaction: discord.Interaction, number: int):
-        """Allow admins to set the counter to a specific number."""
-        await interaction.response.defer(ephemeral=True)
-        cfg = db.get_counting_config(interaction.guild.id)
-        if not cfg:
-            await send_error(interaction, "Counting is not configured. Run `/admin config counting_config` first.")
-            return
-
-        number = max(1, number)
-        db.set_counting_number(interaction.guild.id, number)
-        await send_success(interaction, f"Counting set. Next expected number is now **{number}**.")
 
     @app_commands.command(name="level_settings", description="Configure the verified/unverified roles and verification category")
     @app_commands.default_permissions(administrator=True)

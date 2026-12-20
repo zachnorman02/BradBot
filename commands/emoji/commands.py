@@ -169,7 +169,10 @@ class EmojiGroup(app_commands.Group):
     """Emoji and sticker management commands."""
 
     def __init__(self):
-        super().__init__(name="emoji", description="Emoji and sticker management")
+        # Every /emoji command needs Manage Expressions (checked when run), so
+        # members without it don't need to see the group at all.
+        super().__init__(name="emoji", description="Emoji and sticker management",
+                         default_permissions=discord.Permissions(manage_emojis_and_stickers=True))
         self.add_command(SavedEmojiGroup())
 
     @app_commands.command(name="upload", description="Upload a custom emoji from an image URL")

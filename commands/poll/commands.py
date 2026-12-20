@@ -13,11 +13,10 @@ from wordcloud import WordCloud
 
 from database import db
 from utils.logger import logger
-from utils.interaction_helpers import has_permission_or_owner
 from commands.common import owner_or_permissions
-from commands.poll.views import PollView, ClosedPollView
 from commands.poll.modals import PollCreateModal
-from commands.poll.helpers import update_poll_embed, can_view_poll_results
+from commands.poll.helpers import can_view_poll_results
+from commands.poll.manage import PollManageView, can_manage, status_text
 
 
 async def poll_id_autocomplete(interaction: discord.Interaction, current: str):
@@ -127,166 +126,24 @@ class PollGroup(app_commands.Group):
             embed.set_footer(text=f"Showing first 25 of {len(responses)} responses")
         await interaction.followup.send(embed=embed)
 
-    @app_commands.command(name="toggle_show_responses", description="Toggle whether a poll shows responses in its message")
-    @app_commands.describe(poll_id="The ID of the poll to update", show_responses="Enable or disable showing responses in the poll embed")
+    @app_commands.command(name="manage", description="Close, reopen, show/hide responses for, or refresh a poll")
+    @app_commands.describe(poll_id="The poll to manage")
     @app_commands.autocomplete(poll_id=poll_id_autocomplete)
-    @owner_or_permissions(manage_messages=True)
-    async def toggle_show_responses(self, interaction: discord.Interaction, poll_id: int, show_responses: bool):
-        """Allow creators/admins to toggle response visibility on the poll embed."""
-        try:
-            if not db.connection_pool:
-                db.init_pool()
-
-            poll_info = db.get_poll(poll_id)
-            if not poll_info:
-                await interaction.response.send_message("❌ Poll not found.", ephemeral=True)
-                return
-
-            is_creator = poll_info['creator_id'] == interaction.user.id
-            if not (is_creator or await has_permission_or_owner(interaction, manage_messages=True)):
-                await interaction.response.send_message("❌ You don't have permission to update this poll.", ephemeral=True)
-                return
-
-            db.set_poll_show_responses(poll_id, show_responses)
-
-            if poll_info.get('message_id'):
-                channel = interaction.guild.get_channel(poll_info['channel_id'])
-                if channel:
-                    try:
-                        await update_poll_embed(poll_id, channel, poll_info['message_id'])
-                    except Exception as e:
-                        logger.error(f"Could not refresh poll embed after toggling responses: {e}")
-
-            status = "now showing" if show_responses else "no longer showing"
-            await interaction.response.send_message(f"✅ Poll #{poll_id} is {status} responses in its panel.", ephemeral=True)
-        except Exception as e:
-            logger.error(f"Error toggling show_responses: {e}")
-            await interaction.response.send_message("❌ An error occurred while updating the poll.", ephemeral=True)
-
-    @app_commands.command(name="close", description="Close a poll and prevent new responses")
-    @app_commands.describe(poll_id="The ID of the poll to close")
-    @app_commands.autocomplete(poll_id=poll_id_autocomplete)
-    @owner_or_permissions(manage_messages=True)
-    async def close(self, interaction: discord.Interaction, poll_id: int):
-        """Close a poll and prevent further responses."""
-        try:
-            if not db.connection_pool:
-                db.init_pool()
-
-            poll_info = db.get_poll(poll_id)
-            if not poll_info:
-                await interaction.response.send_message("❌ Poll not found.", ephemeral=True)
-                return
-
-            if poll_info['creator_id'] != interaction.user.id and not await has_permission_or_owner(interaction, manage_messages=True):
-                await interaction.response.send_message("❌ You don't have permission to close this poll.", ephemeral=True)
-                return
-
-            db.close_poll(poll_id)
-
-            if poll_info.get('message_id'):
-                try:
-                    channel = interaction.guild.get_channel(poll_info['channel_id'])
-                    if channel:
-                        message = await channel.fetch_message(poll_info['message_id'])
-                        embed = message.embeds[0] if message.embeds else discord.Embed()
-                        embed.color = discord.Color.red()
-                        embed.title = "📊 Poll (CLOSED)"
-                        await message.edit(embed=embed, view=None)
-                except Exception as e:
-                    logger.error(f"Could not edit poll message: {e}")
-
-            await interaction.response.send_message(f"✅ Poll #{poll_id} has been closed. No new responses will be accepted.", ephemeral=True)
-            logger.info(f"📊 Poll {poll_id} closed by {interaction.user}")
-        except Exception as e:
-            logger.error(f"Error closing poll: {e}")
-            await interaction.response.send_message("❌ An error occurred while closing the poll.", ephemeral=True)
-
-    @app_commands.command(name="reopen", description="Reopen a closed poll to allow new responses")
-    @app_commands.describe(poll_id="The ID of the poll to reopen")
-    @app_commands.autocomplete(poll_id=poll_id_autocomplete)
-    @owner_or_permissions(manage_messages=True)
-    async def reopen(self, interaction: discord.Interaction, poll_id: int):
-        """Reopen a closed poll to allow further responses."""
-        try:
-            if not db.connection_pool:
-                db.init_pool()
-
-            poll_info = db.get_poll(poll_id)
-            if not poll_info:
-                await interaction.response.send_message("❌ Poll not found.", ephemeral=True)
-                return
-
-            if poll_info['creator_id'] != interaction.user.id and not await has_permission_or_owner(interaction, manage_messages=True):
-                await interaction.response.send_message("❌ You don't have permission to reopen this poll.", ephemeral=True)
-                return
-
-            if poll_info['is_active']:
-                await interaction.response.send_message("❌ This poll is already open.", ephemeral=True)
-                return
-
-            db.reopen_poll(poll_id)
-
-            if poll_info.get('message_id'):
-                try:
-                    channel = interaction.guild.get_channel(poll_info['channel_id'])
-                    if channel:
-                        message = await channel.fetch_message(poll_info['message_id'])
-                        embed = message.embeds[0] if message.embeds else discord.Embed()
-                        embed.color = discord.Color.blue()
-                        embed.title = "📊 Poll"
-                        await message.edit(embed=embed, view=PollView(poll_id, poll_info['question']))
-                except Exception as e:
-                    logger.error(f"Could not edit poll message: {e}")
-
-            await interaction.response.send_message(f"✅ Poll #{poll_id} has been reopened. Responses are now accepted.", ephemeral=True)
-            logger.info(f"📊 Poll {poll_id} reopened by {interaction.user}")
-        except Exception as e:
-            logger.error(f"Error reopening poll: {e}")
-            await interaction.response.send_message("❌ An error occurred while reopening the poll.", ephemeral=True)
-
-    @app_commands.command(name="refresh", description="Refresh a poll's button to fix interaction issues")
-    @app_commands.describe(poll_id="The ID of the poll to refresh")
-    @app_commands.autocomplete(poll_id=poll_id_autocomplete)
-    async def refresh(self, interaction: discord.Interaction, poll_id: int):
-        """Refresh a poll's button view to fix issues with old polls."""
-        try:
-            if not db.connection_pool:
-                db.init_pool()
-
-            poll_info = db.get_poll(poll_id)
-            if not poll_info:
-                await interaction.response.send_message("❌ Poll not found.", ephemeral=True)
-                return
-
-            if poll_info['creator_id'] != interaction.user.id and not await has_permission_or_owner(interaction, manage_messages=True):
-                await interaction.response.send_message("❌ You don't have permission to refresh this poll.", ephemeral=True)
-                return
-
-            if not poll_info.get('message_id'):
-                await interaction.response.send_message("❌ This poll doesn't have an associated message.", ephemeral=True)
-                return
-
-            try:
-                channel = interaction.guild.get_channel(poll_info['channel_id'])
-                if not channel:
-                    await interaction.response.send_message("❌ Poll channel not found.", ephemeral=True)
-                    return
-
-                message = await channel.fetch_message(poll_info['message_id'])
-                view = PollView(poll_id, poll_info['question']) if poll_info['is_active'] else ClosedPollView()
-                await message.edit(view=view)
-
-                await interaction.response.send_message(f"✅ Poll #{poll_id} has been refreshed! The button should work now.", ephemeral=True)
-                logger.info(f"📊 Poll {poll_id} refreshed by {interaction.user}")
-            except discord.NotFound:
-                await interaction.response.send_message("❌ Poll message not found. It may have been deleted.", ephemeral=True)
-            except Exception as e:
-                logger.error(f"Error fetching/editing poll message: {e}")
-                await interaction.response.send_message(f"❌ Could not refresh poll message: {str(e)[:100]}", ephemeral=True)
-        except Exception as e:
-            logger.error(f"Error refreshing poll: {e}")
-            await interaction.response.send_message("❌ An error occurred while refreshing the poll.", ephemeral=True)
+    async def manage(self, interaction: discord.Interaction, poll_id: int):
+        """Replaces close, reopen, toggle_show_responses and refresh: a panel
+        for the poll with a button for each."""
+        if not db.connection_pool:
+            db.init_pool()
+        poll_info = db.get_poll(poll_id)
+        if not poll_info or poll_info.get('guild_id', interaction.guild.id) != interaction.guild.id:
+            await interaction.response.send_message("❌ Poll not found.", ephemeral=True)
+            return
+        if not await can_manage(interaction, poll_info):
+            await interaction.response.send_message(
+                "❌ Only the poll's creator or someone with Manage Messages can manage it.", ephemeral=True)
+            return
+        await interaction.response.send_message(status_text(poll_id, poll_info),
+                                                view=PollManageView(poll_id, poll_info), ephemeral=True)
 
     @app_commands.command(name="list", description="List all active polls in this server")
     @owner_or_permissions(manage_messages=True)

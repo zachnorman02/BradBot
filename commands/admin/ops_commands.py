@@ -7,6 +7,7 @@ from discord import app_commands
 from commands.common import GuildOnlyGroup
 from commands.admin.modals import SqlQueryModal, AuditLogQueryModal
 from database import db
+from utils.cookie_helper import fetch_youtube_cookies
 from utils.logger import logger
 from utils.interaction_helpers import send_error, send_success, require_bot_owner, has_permission_or_owner, error_response
 
@@ -65,25 +66,6 @@ class AdminOpsGroup(GuildOnlyGroup):
         from commands.admin.helpers import ban_user_for_command
 
         await ban_user_for_command(interaction, user, command.value, reason)
-
-    @app_commands.command(name="command_toggle", description="Enable or disable a command in this server")
-    @app_commands.describe(command="Command to target", action="Enable or disable")
-    @app_commands.choices(
-        command=[
-            app_commands.Choice(name="Echo", value="echo"),
-            app_commands.Choice(name="TTS", value="tts"),
-        ],
-        action=[
-            app_commands.Choice(name="Enable", value="enable"),
-            app_commands.Choice(name="Disable", value="disable"),
-        ],
-    )
-    @app_commands.default_permissions(administrator=True)
-    async def command_toggle(self, interaction: discord.Interaction, command: app_commands.Choice[str], action: app_commands.Choice[str]):
-        """Enable or disable echo or TTS for everyone in this server."""
-        enabled = action.value == "enable"
-        db.set_command_enabled(interaction.guild.id, command.value, enabled)
-        await send_success(interaction, f"{'Enabled' if enabled else 'Disabled'} {command.value} in this server.")
 
     @app_commands.command(name="sql", description="Execute a SQL query (BOT OWNER ONLY)")
     async def execute_sql(self, interaction: discord.Interaction):
@@ -148,3 +130,26 @@ class AdminOpsGroup(GuildOnlyGroup):
         except Exception as e:
             logger.error(f"Error viewing task logs: {e}")
             await interaction.followup.send(f"❌ Error retrieving task logs: {str(e)[:100]}", ephemeral=True)
+
+    @app_commands.command(name="refresh_cookies", description="Refresh YouTube cookies for video downloads (BOT OWNER ONLY)")
+    async def refresh_cookies(self, interaction: discord.Interaction):
+        """Refresh YouTube authentication cookies (bot owner only; moved from
+        /utility, where any member could run it)."""
+        if not await require_bot_owner(interaction):
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            import concurrent.futures
+
+            with concurrent.futures.ThreadPoolExecutor() as executor:
+                future = executor.submit(fetch_youtube_cookies)
+                cookie_file = future.result(timeout=60)
+
+            if cookie_file:
+                await interaction.followup.send("✅ YouTube cookies refreshed successfully!", ephemeral=True)
+            else:
+                await interaction.followup.send("❌ Failed to refresh YouTube cookies. Check logs for details.", ephemeral=True)
+        except concurrent.futures.TimeoutError:
+            await interaction.followup.send("⏰ Cookie refresh timed out. The process may still be running.", ephemeral=True)
+        except Exception as e:
+            await interaction.followup.send(f"❌ Error refreshing cookies: {str(e)}", ephemeral=True)

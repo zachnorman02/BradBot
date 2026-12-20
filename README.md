@@ -8,7 +8,7 @@ BradBot is a feature-rich Discord bot that powers moderation tools, boosters, po
 - **Community engagement**: GitHub issue forms, advanced polls (stats, word clouds, persistent panels), reminder/timer utilities, and an `/echo` helper.
 - **Counting channel**: configurable counting channel with math expressions, anti-double-posting, penalty role (24h), auto-reset on mistakes, and admin controls for next number/reset/disable.
 - **Link control**: right-click a bot link-replacement message → Apps → **Edit Bot Message** or **Delete Bot Message** to fix or remove it without staff intervention.
-- **Voice & TTS**: Polly-backed `/voice tts` queue with default voice/language selection plus `/voice filter_voices`, `/voice join/leave`, and `/voice show_tts_options`.
+- **Voice & TTS**: Polly-backed `/voice tts` queue with default voice/language selection plus `/voice tts_options`, and `/voice join/leave`.
 - **Conversion suite**: `/convert` commands for testosterone calculations, temperature/length/weight/liquids/currency/timezones, and an international shoe-size converter that supports men/women with half-size rounding.
 - **Secrets-aware deployment**: Automatically hydrates sensitive values from AWS Secrets Manager (`BradBot/creds`) so tokens never live in plain text on the box (set `SKIP_SECRETS_MANAGER=1` to opt out for local runs).
 

@@ -123,7 +123,7 @@ def build_compliance_embeds(issues: list[str], checked: int,
                             title: str = "🔍 Role Rule Compliance Check",
                             footer: str = None, heading: str = "⚠️ Issues Found",
                             all_clear: str = "No compliance issues found!") -> list[discord.Embed]:
-    """Report embeds for check_all/apply_all (see utils.embeds for limits)."""
+    """Report embeds for apply_all (see utils.embeds for limits)."""
     footer = footer or f"{checked} member(s) checked. Read-only: issues are not fixed automatically."
     return build_line_report(issues, title=title, footer=footer, heading=heading, all_clear=all_clear)
 
@@ -224,30 +224,14 @@ class PermissionsAutomationGroup(GuildOnlyGroup):
             else:
                 await interaction.followup.send(embed=embed, ephemeral=True)
 
-    @app_commands.command(name="check_all", description="Check all members for auto-role rule compliance (read-only)")
-    @app_commands.default_permissions(administrator=True)
-    async def check_all(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
-        rules = db.get_role_rules(interaction.guild.id)
-        if not rules:
-            await send_error(interaction, "No role rules configured.")
-            return
-
-        # Same plan the rule engine applies (removals win over additions), so
-        # this reports exactly what the bot would change -- e.g. no "missing
-        # lvl 0" for members whose level rule removes it.
-        issues, checked, _ = collect_rule_changes(interaction.guild, rules)
-
-        for embed in build_compliance_embeds(issues, checked):
-            await interaction.followup.send(embed=embed, ephemeral=True)
-
-    @app_commands.command(name="apply_all", description="Apply all auto-role rules to every member (dry run by default)")
+    @app_commands.command(name="apply_all", description="Check every member against the auto-role rules; dry run (default) only reports")
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(dry_run="If True (default), only report what would change")
     async def apply_all(self, interaction: discord.Interaction, dry_run: bool = True):
         """Bring every member in line with the auto-role rules -- the same
         plan the live handler and the nightly sweep use. Handy after the bot
-        was offline, or after adding/changing a rule."""
+        was offline, or after adding/changing a rule. The dry run is the
+        read-only compliance check (formerly a separate check_all command)."""
         await interaction.response.defer(ephemeral=True)
         rules = db.get_role_rules(interaction.guild.id)
         if not rules:

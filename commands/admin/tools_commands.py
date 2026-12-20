@@ -254,19 +254,29 @@ class AdminToolsGroup(GuildOnlyGroup):
 
         await interaction.followup.send("\n".join(lines), ephemeral=True)
 
-    @app_commands.command(name="mirror", description="Start or stop mirroring messages from one channel to another")
+    @app_commands.command(name="mirror", description="List message mirrors, or start/stop mirroring one channel to another")
     @app_commands.default_permissions(administrator=True)
     @app_commands.describe(
-        source_channel="Mirror source channel", target_channel="Mirror target channel", action="Add or remove this mirror",
+        action="Add or remove a mirror; leave empty to list the current mirrors",
+        source_channel="Mirror source channel", target_channel="Mirror target channel",
     )
     @app_commands.choices(action=[
         app_commands.Choice(name="Add", value="add"),
         app_commands.Choice(name="Remove", value="remove"),
+        app_commands.Choice(name="List", value="list"),
     ])
     async def mirror(
-        self, interaction: discord.Interaction, source_channel: discord.TextChannel,
-        target_channel: discord.TextChannel, action: app_commands.Choice[str],
+        self, interaction: discord.Interaction, action: app_commands.Choice[str] = None,
+        source_channel: discord.TextChannel = None, target_channel: discord.TextChannel = None,
     ):
+        """Also covers the former mirror_list command (no action, or List)."""
+        if action is None or action.value == "list":
+            await self._mirror_list(interaction)
+            return
+        if not source_channel or not target_channel:
+            await send_error(interaction, f"To {action.name.lower()} a mirror, pick both a source and a target channel.")
+            return
+
         if action.value == "remove":
             await interaction.response.defer(ephemeral=True)
             db.remove_message_mirror(interaction.guild.id, source_channel.id, target_channel.id)
@@ -308,9 +318,7 @@ class AdminToolsGroup(GuildOnlyGroup):
             f"When the original message is edited or deleted, all mirrors will update automatically.",
         )
 
-    @app_commands.command(name="mirror_list", description="Show all message mirror configurations")
-    @app_commands.default_permissions(administrator=True)
-    async def mirror_list(self, interaction: discord.Interaction):
+    async def _mirror_list(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         mirrors = db.get_message_mirrors(interaction.guild.id)
         if not mirrors:

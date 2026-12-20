@@ -13,7 +13,7 @@ any role is called. A rule's own add list never overrides another rule's
 remove list, in either order.
 
 Pure functions over role ids, so the rule engine, the daily sweep and
-/permissions automation check_all all agree on one answer.
+/permissions automation apply_all all agree on one answer.
 """
 from dataclasses import dataclass, field
 

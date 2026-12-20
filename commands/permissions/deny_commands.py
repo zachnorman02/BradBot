@@ -24,20 +24,7 @@ class PermissionsDenyGroup(GuildOnlyGroup):
             db.init_pool()
         await interaction.response.send_modal(DenyModal(user=user))
 
-    @app_commands.command(name="check", description="Check if a user is denied from a role")
-    @app_commands.describe(user="User to target", role="Role to check")
-    @owner_or_permissions(manage_roles=True)
-    async def check(self, interaction: discord.Interaction, user: discord.Member, role: discord.Role):
-        await interaction.response.defer(ephemeral=True)
-        if not db.connection_pool:
-            db.init_pool()
-        denied = db.is_role_denied(interaction.guild.id, user.id, role.id)
-        await interaction.followup.send(
-            f"🚫 {user.mention} is denied from {role.mention}." if denied else f"✅ {user.mention} is not denied from {role.mention}.",
-            ephemeral=True,
-        )
-
-    @app_commands.command(name="list", description="List role-deny entries, optionally filtered")
+    @app_commands.command(name="list", description="List role-deny entries; give a user and role to check one")
     @app_commands.describe(user="Filter by user (optional)", role="Filter by role (optional)")
     @owner_or_permissions(manage_roles=True)
     async def list_denies(self, interaction: discord.Interaction, user: discord.Member = None, role: discord.Role = None):
@@ -46,7 +33,11 @@ class PermissionsDenyGroup(GuildOnlyGroup):
             db.init_pool()
         entries = db.get_role_denies(interaction.guild.id, user_id=user.id if user else None, role_id=role.id if role else None)
         if not entries:
-            await interaction.followup.send("📋 No role deny entries found for this filter.", ephemeral=True)
+            # With both filters this answers "is this user denied this role?"
+            # (formerly a separate check command).
+            await interaction.followup.send(
+                f"✅ {user.mention} is not denied from {role.mention}." if user and role
+                else "📋 No role deny entries found for this filter.", ephemeral=True)
             return
 
         embed = discord.Embed(title="🚫 Role Deny Entries", description=f"Found {len(entries)} entr{'y' if len(entries) == 1 else 'ies'}", color=discord.Color.orange())

@@ -5,7 +5,7 @@ import re
 import discord
 
 from database import db
-from utils.guild_roles import set_verified_role
+from utils.guild_roles import set_verified_role, set_verify_check_role_ids
 from utils.logger import logger
 
 MESSAGE_URL_RE = re.compile(r'https?://(?:ptb\.|canary\.)?discord(?:app)?\.com/channels/(\d+)/(\d+)/(\d+)')
@@ -35,15 +35,24 @@ class VerifySettingsModal(discord.ui.Modal, title="Rules Agreement Settings"):
     )
     message_urls = discord.ui.Label(
         text="Tracked Message URLs (optional)",
-        description="One per line. REPLACES the whole list, so edit in place. Blank keeps it (/verify clear stops).",
+        description="One per line; replaces the list. Blank keeps it (stop tracking: /verify settings show:True).",
         component=discord.ui.TextInput(style=discord.TextStyle.paragraph, required=False, max_length=2000),
+    )
+
+    check_roles = discord.ui.Label(
+        text="Who Can Use /verify check",
+        description="Besides admins. Leave empty to let everyone use it.",
+        component=discord.ui.RoleSelect(min_values=0, max_values=25, required=False),
     )
 
     def __init__(
         self, guild: discord.Guild, current_verified_role, current_remove_on_verify: bool,
         current_remove_on_leave: bool, current_message_urls: list[str] = None,
+        current_check_role_ids: list[int] = None,
     ):
         super().__init__()
+        self.check_roles.component.default_values = [
+            r for rid in current_check_role_ids or [] if (r := guild.get_role(rid))]
         if current_verified_role:
             self.verified_role.component.default_values = [current_verified_role]
         for opt in self.remove_on_verify.component.options:
@@ -65,6 +74,11 @@ class VerifySettingsModal(discord.ui.Modal, title="Rules Agreement Settings"):
         remove_on_verify = self.remove_on_verify.component.values[0] == "true"
         db.set_guild_setting(guild_id, 'rules_reaction_cleanup_on_verify_enabled', 'true' if remove_on_verify else 'false')
         changes.append(f"Remove on verify: **{'enabled' if remove_on_verify else 'disabled'}**")
+
+        check_roles = list(self.check_roles.component.values)
+        set_verify_check_role_ids(guild_id, [r.id for r in check_roles])
+        changes.append("/verify check: " + (", ".join(r.mention for r in check_roles) + " and admins"
+                                            if check_roles else "**everyone**"))
 
         remove_on_leave = self.remove_on_leave.component.values[0] == "true"
         db.set_guild_setting(guild_id, 'rules_reaction_cleanup_on_leave_enabled', 'true' if remove_on_leave else 'false')

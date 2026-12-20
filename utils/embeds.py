@@ -4,7 +4,7 @@ Limits: 1,024 characters per field value, 256 per field name, 4,096 per
 description, 25 fields and 6,000 characters per embed, 10 embeds per
 message. Going over any of them makes Discord reject the whole message
 (a command's reply, a mirrored message), which is how /permissions
-automation check_all broke once a report passed ~11 lines.
+automation check_all (now apply_all's dry run) broke once a report passed ~11 lines.
 """
 import discord
 

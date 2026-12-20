@@ -8,6 +8,7 @@ from commands.common import GuildOnlyGroup, owner_or_permissions
 from commands.permissions.helpers import record_role_deny_attempt
 from commands.permissions.modals import ScheduleRoleModal
 from database import db
+from utils.embeds import build_line_report
 from utils.paged_select import PagedSelectView
 from utils.logger import logger
 from utils.interaction_helpers import send_error, send_success, error_response
@@ -156,40 +157,35 @@ class PermissionsRoleGroup(GuildOnlyGroup):
             db.init_pool()
         await interaction.response.send_modal(ScheduleRoleModal(target_user=user))
 
-    @app_commands.command(name="schedule_list", description="List scheduled role changes")
+    @app_commands.command(name="schedule_list", description="List scheduled role changes, and delete pending ones")
     @owner_or_permissions(manage_roles=True)
     async def schedule_list(self, interaction: discord.Interaction):
+        """Also covers the former schedule_delete command: pending changes
+        get a delete dropdown under the list."""
         await interaction.response.defer(ephemeral=True)
         if not db.connection_pool:
             db.init_pool()
-        entries = db.list_scheduled_role_changes(interaction.guild.id)
+        guild = interaction.guild
+        entries = db.list_scheduled_role_changes(guild.id)
         if not entries:
             await interaction.followup.send("📋 No scheduled role changes.", ephemeral=True)
             return
 
-        lines = []
-        for e in entries[:20]:
-            add_mentions = [interaction.guild.get_role(rid).mention for rid in e["add_ids"] if interaction.guild.get_role(rid)]
-            rem_mentions = [interaction.guild.get_role(rid).mention for rid in e["remove_ids"] if interaction.guild.get_role(rid)]
-            user_obj = interaction.guild.get_member(e["user_id"])
-            lines.append(
-                f"ID `{e['id']}` • User: {user_obj.mention if user_obj else e['user_id']} • "
-                f"Adds: {', '.join(add_mentions) if add_mentions else 'None'} • "
-                f"Removes: {', '.join(rem_mentions) if rem_mentions else 'None'} • "
-                f"Run at: <t:{int(e['run_at'].timestamp())}:F> • Status: {e['status']}"
-                + (f" • Error: {e['last_error']}" if e.get("last_error") else "")
-            )
-        await interaction.followup.send("\n".join(lines), ephemeral=True)
+        def mentions(ids):
+            return ", ".join(guild.get_role(rid).mention for rid in ids if guild.get_role(rid)) or "None"
 
-    @app_commands.command(name="schedule_delete", description="Delete a scheduled role change")
-    @owner_or_permissions(manage_roles=True)
-    async def schedule_delete(self, interaction: discord.Interaction):
-        if not db.connection_pool:
-            db.init_pool()
-        entries = [e for e in db.list_scheduled_role_changes(interaction.guild.id) if e["status"] == "pending"]
-        if not entries:
-            await interaction.response.send_message("📋 No pending scheduled role changes.", ephemeral=True)
-            return
-        await interaction.response.send_message(
-            "Pick a scheduled change to delete:", view=schedule_delete_view(interaction.guild, entries), ephemeral=True
-        )
+        lines = []
+        for e in entries:
+            member = guild.get_member(e["user_id"])
+            lines.append(
+                f"`{e['id']}` {member.mention if member else e['user_id']} • add {mentions(e['add_ids'])} • "
+                f"remove {mentions(e['remove_ids'])} • <t:{int(e['run_at'].timestamp())}:F> • {e['status']}"
+                + (f" • error: {e['last_error']}"[:200] if e.get("last_error") else ""))
+        pending = [e for e in entries if e["status"] == "pending"]
+        embeds = build_line_report(lines, title="🗓️ Scheduled Role Changes", heading="Changes",
+                                   footer="Pick a pending change below to delete it." if pending else None)
+        for i, embed in enumerate(embeds):
+            if i == len(embeds) - 1 and pending:
+                await interaction.followup.send(embed=embed, view=schedule_delete_view(guild, pending), ephemeral=True)
+            else:
+                await interaction.followup.send(embed=embed, ephemeral=True)
