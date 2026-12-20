@@ -6,7 +6,7 @@ from discord import app_commands
 
 from commands.booster.modals import BoosterCustomizeModal
 from database import db
-from utils.interaction_helpers import send_error, send_success, error_response
+from utils.interaction_helpers import send_error
 
 
 def _is_booster(member: discord.Member) -> bool:

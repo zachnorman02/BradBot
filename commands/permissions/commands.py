@@ -14,14 +14,19 @@ from commands.permissions.automation_commands import PermissionsAutomationGroup
 from commands.permissions.deny_commands import PermissionsDenyGroup
 from database import db
 from utils.logger import logger
-from utils.interaction_helpers import send_error, error_response
+from utils.interaction_helpers import error_response
 
 
 class PermissionsGroup(GuildOnlyGroup):
     """Access-control commands: channels, roles, and conditional/automated grants."""
 
     def __init__(self):
-        super().__init__(name="permissions", description="Channel access, role grants, and conditional roles")
+        # Discord only lets a top-level command be hidden, not its subcommands.
+        # Manage Roles is the lowest permission any /permissions command needs;
+        # the admin-only subgroups (channel, conditional, automation) are still
+        # checked when run.
+        super().__init__(name="permissions", description="Channel access, role grants, and conditional roles",
+                         default_permissions=discord.Permissions(manage_roles=True))
         self.add_command(PermissionsChannelGroup())
         self.add_command(PermissionsRoleGroup())
         self.add_command(PermissionsConditionalGroup())

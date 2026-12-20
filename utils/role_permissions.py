@@ -35,10 +35,3 @@ def check_role_hierarchy(
     return None
 
 
-def check_role_action_allowed(guild_id: int, role: discord.Role, is_denied) -> Optional[str]:
-    """Return an error string if `role` is on the deny-list for this guild,
-    else None. `is_denied` is a callable(guild_id, role_id) -> bool (e.g.
-    database.db.is_role_denied) so this stays free of a hard db import."""
-    if is_denied(guild_id, role.id):
-        return f"The role {role.mention} is restricted and cannot be assigned this way."
-    return None

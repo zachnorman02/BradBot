@@ -10,6 +10,7 @@ from discord import app_commands
 
 from commands.common import GuildOnlyGroup, owner_or_permissions
 from database import db
+from utils.guild_roles import get_unverified_role, get_verification_category
 from utils.logger import logger
 from utils.interaction_helpers import send_error, send_success, error_response
 from utils.role_permissions import check_role_hierarchy
@@ -253,10 +254,37 @@ class AdminToolsGroup(GuildOnlyGroup):
 
         await interaction.followup.send("\n".join(lines), ephemeral=True)
 
-    @app_commands.command(name="mirror_add", description="Start mirroring messages from one channel to another")
+    @app_commands.command(name="mirror", description="List message mirrors, or start/stop mirroring one channel to another")
     @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(source_channel="Channel to mirror messages from", target_channel="Channel to mirror messages to")
-    async def mirror_add(self, interaction: discord.Interaction, source_channel: discord.TextChannel, target_channel: discord.TextChannel):
+    @app_commands.describe(
+        action="Add or remove a mirror; leave empty to list the current mirrors",
+        source_channel="Mirror source channel", target_channel="Mirror target channel",
+    )
+    @app_commands.choices(action=[
+        app_commands.Choice(name="Add", value="add"),
+        app_commands.Choice(name="Remove", value="remove"),
+        app_commands.Choice(name="List", value="list"),
+    ])
+    async def mirror(
+        self, interaction: discord.Interaction, action: app_commands.Choice[str] = None,
+        source_channel: discord.TextChannel = None, target_channel: discord.TextChannel = None,
+    ):
+        """Also covers the former mirror_list command (no action, or List)."""
+        if action is None or action.value == "list":
+            await self._mirror_list(interaction)
+            return
+        if not source_channel or not target_channel:
+            await send_error(interaction, f"To {action.name.lower()} a mirror, pick both a source and a target channel.")
+            return
+
+        if action.value == "remove":
+            await interaction.response.defer(ephemeral=True)
+            db.remove_message_mirror(interaction.guild.id, source_channel.id, target_channel.id)
+            await send_success(
+                interaction, f"Removed message mirror\n• Source: {source_channel.mention}\n• Target: {target_channel.mention}"
+            )
+            return
+
         if source_channel.id == target_channel.id:
             await send_error(interaction, "Source and target channels cannot be the same.")
             return
@@ -290,19 +318,7 @@ class AdminToolsGroup(GuildOnlyGroup):
             f"When the original message is edited or deleted, all mirrors will update automatically.",
         )
 
-    @app_commands.command(name="mirror_remove", description="Stop mirroring messages between two channels")
-    @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(source_channel="Mirror source channel", target_channel="Mirror target channel")
-    async def mirror_remove(self, interaction: discord.Interaction, source_channel: discord.TextChannel, target_channel: discord.TextChannel):
-        await interaction.response.defer(ephemeral=True)
-        db.remove_message_mirror(interaction.guild.id, source_channel.id, target_channel.id)
-        await send_success(
-            interaction, f"Removed message mirror\n• Source: {source_channel.mention}\n• Target: {target_channel.mention}"
-        )
-
-    @app_commands.command(name="mirror_list", description="Show all message mirror configurations")
-    @app_commands.default_permissions(administrator=True)
-    async def mirror_list(self, interaction: discord.Interaction):
+    async def _mirror_list(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         mirrors = db.get_message_mirrors(interaction.guild.id)
         if not mirrors:
@@ -391,55 +407,6 @@ class AdminToolsGroup(GuildOnlyGroup):
             logger.error(f"Error in mirror_copy_existing: {e}")
             await interaction.channel.send(f"❌ Error copying messages: {str(e)[:200]}")
 
-    @app_commands.command(name="assignlvl0", description="Assign lvl 0 to all verified members without a level role")
-    @owner_or_permissions(manage_roles=True)
-    async def assign_lvl0(self, interaction: discord.Interaction):
-        """Assign lvl 0 role to verified members who don't have any level role."""
-        await interaction.response.defer(ephemeral=True)
-        try:
-            if not db.connection_pool:
-                db.init_pool()
-            verified_name = db.get_guild_setting(interaction.guild.id, "verified_role_name", "verified")
-            prefix = db.get_guild_setting(interaction.guild.id, "level_role_prefix", "lvl ")
-            lvl0_name = f"{prefix}0"
-
-            verified_role = discord.utils.get(interaction.guild.roles, name=verified_name)
-            lvl0_role = discord.utils.get(interaction.guild.roles, name=lvl0_name)
-
-            if not verified_role:
-                await send_error(interaction, f"No '{verified_name}' role found in this server.")
-                return
-            if not lvl0_role:
-                await send_error(interaction, f"No '{lvl0_name}' role found in this server.")
-                return
-
-            assigned_count = 0
-            errors = []
-            for member in interaction.guild.members:
-                if member.bot or verified_role not in member.roles:
-                    continue
-                has_lvl_role = any(role.name.lower().startswith(prefix.lower()) for role in member.roles)
-                if has_lvl_role:
-                    continue
-                try:
-                    await member.add_roles(lvl0_role, reason=f"Manual lvl 0 assignment by {interaction.user}")
-                    assigned_count += 1
-                except Exception as e:
-                    errors.append(f"{member.display_name}: {str(e)[:50]}")
-                    logger.error(f"Error assigning lvl 0 to {member.display_name}: {e}")
-
-            response = f"✅ Assigned lvl 0 to **{assigned_count}** member(s)"
-            if errors:
-                response += f"\n\n⚠️ Failed to assign {len(errors)} member(s):"
-                for error in errors[:5]:
-                    response += f"\n- {error}"
-                if len(errors) > 5:
-                    response += f"\n... and {len(errors) - 5} more"
-
-            await interaction.followup.send(response, ephemeral=True)
-        except Exception as e:
-            await error_response(interaction, e, context="assign_lvl0")
-
     @app_commands.command(name="kickunverified", description="Kick unverified users who have been in the server for 30+ days")
     @app_commands.describe(dry_run="Preview who would be kicked without actually kicking them")
     @app_commands.default_permissions(kick_members=True)
@@ -449,14 +416,13 @@ class AdminToolsGroup(GuildOnlyGroup):
         try:
             if not db.connection_pool:
                 db.init_pool()
-            unverified_name = db.get_guild_setting(interaction.guild.id, "unverified_role_name", "unverified")
-            unverified_role = discord.utils.get(interaction.guild.roles, name=unverified_name)
+            unverified_role = get_unverified_role(interaction.guild)
 
             if not unverified_role:
-                await send_error(interaction, f"No '{unverified_name}' role found in this server.")
+                await send_error(interaction, "No unverified role is set. Pick it in `/admin config level_settings`.")
                 return
 
-            verification_category = discord.utils.get(interaction.guild.categories, name="verification")
+            verification_category = get_verification_category(interaction.guild)
 
             now = dt.datetime.now(dt.timezone.utc)
             kicked_count = 0
@@ -526,37 +492,18 @@ class AdminToolsGroup(GuildOnlyGroup):
 
     @app_commands.command(name="delete_role", description="Delete a single role (admin only)")
     @app_commands.default_permissions(administrator=True)
-    @app_commands.describe(role="Role mention/ID/name to delete", confirm="Type YES to confirm deletion")
-    async def delete_role(self, interaction: discord.Interaction, role: str, confirm: str):
-        """Delete exactly one role. Requires explicit YES confirmation."""
-        if confirm.strip().upper() != "YES":
-            await send_error(interaction, "You must confirm deletion by typing YES.")
-            return
-
-        part = role.strip()
-        role_obj = None
-        if part.startswith("<@&") and part.endswith(">"):
-            try:
-                role_obj = interaction.guild.get_role(int(part[3:-1]))
-            except Exception:
-                pass
-        elif part.isdigit():
-            role_obj = interaction.guild.get_role(int(part))
-        else:
-            role_obj = discord.utils.get(interaction.guild.roles, name=part)
-
-        if not role_obj:
-            await send_error(interaction, "No valid role found to delete.")
-            return
-
-        error = check_role_hierarchy(interaction.user, interaction.guild.me, role_obj)
+    @app_commands.describe(role="Role to delete")
+    async def delete_role(self, interaction: discord.Interaction, role: discord.Role):
+        """Delete exactly one role. Requires an explicit button confirm."""
+        error = check_role_hierarchy(interaction.user, interaction.guild.me, role)
         if error:
             await send_error(interaction, error)
             return
 
-        await interaction.response.defer(ephemeral=True)
-        try:
-            await role_obj.delete(reason=f"Deleted by {interaction.user}")
-            await send_success(interaction, f"Deleted role: {role_obj.name}")
-        except Exception as e:
-            await error_response(interaction, e, context="delete_role")
+        from commands.admin.views import DeleteRoleConfirmView
+
+        await interaction.response.send_message(
+            f"⚠️ Delete {role.mention}? This cannot be undone.",
+            view=DeleteRoleConfirmView(role, interaction.user.id),
+            ephemeral=True,
+        )

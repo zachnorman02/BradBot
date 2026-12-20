@@ -32,6 +32,7 @@ from commands.registry import register_all
 from commands.admin import AdminSettingsView, CommandToggleView
 from commands.issues import IssuePanelView
 from commands.link.reactions import handle_link_message_reaction
+from commands.verification.helpers import handle_rules_agreement_reaction
 from commands.poll import PollView
 
 # Local imports - Core functionality
@@ -43,18 +44,18 @@ from core import (
     handle_message_edit,
     handle_message_mirror,
     handle_reply_notification,
-    log_message_delete_event,
-    log_message_edit_event,
-    log_raw_message_delete_event,
+    is_link_processing_exempt,
+    member_activity_flush_check,
+    on_guild_update_handler,
     on_member_remove_handler,
     on_member_update_handler,
     poll_auto_close_check,
     poll_results_refresh,
     process_message_links,
+    record_member_activity,
     reminder_check,
     scheduled_role_check,
     send_processed_message,
-    starboard,
     timer_check
 )
 from utils.ffmpeg_helper import ensure_ffmpeg, which_ffmpeg
@@ -82,6 +83,11 @@ bot = commands.Bot(command_prefix=BOT_PREFIX, intents=intents)
 # one pass -- see commands/registry.py for the full list.
 register_all(bot.tree)
 
+# Any command/modal/button that raises without answering gets an ephemeral
+# error reply instead of hanging on "thinking…" (see utils/interaction_errors.py).
+from utils.interaction_errors import install as install_error_handlers  # noqa: E402
+install_error_handlers(bot.tree)
+
 
 # ============================================================================
 # EVENT HANDLERS
@@ -97,6 +103,12 @@ async def on_member_update(before: discord.Member, after: discord.Member):
 async def on_member_remove(member: discord.Member):
     """Handle member leave events - delegate to core module"""
     await on_member_remove_handler(member)
+
+
+@bot.event
+async def on_guild_update(before: discord.Guild, after: discord.Guild):
+    """Handle guild feature changes (e.g. ENHANCED_ROLE_COLORS) - delegate to core module"""
+    await on_guild_update_handler(before, after)
 
 @bot.event
 async def on_member_join(member: discord.Member):
@@ -151,7 +163,7 @@ async def on_ready():
         db.init_pool()
         # Test the connection with a simple query
         db.execute_query("SELECT 1")
-        logger.info("Database connected successfully")
+        logger.info(f"Database connected successfully (schema: {db.schema})")
         
         # Initialize all database tables
         try:
@@ -184,10 +196,8 @@ async def on_ready():
         
         # Grant admin permissions on all tables
         try:
-            db.execute_query("""
-                GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA app TO admin
-            """, fetch=False)
-            logger.info("Granted admin privileges on all tables")
+            if db.grant_admin_access():
+                logger.info(f"Granted admin privileges on all tables in {db.schema}")
         except Exception as perm_error:
             logger.warning(f"Could not grant admin privileges: {perm_error}")
     except Exception as e:
@@ -287,6 +297,7 @@ async def on_ready():
         bot.loop.create_task(timer_check(bot))
         bot.loop.create_task(birthday_check(bot))
         bot.loop.create_task(scheduled_role_check(bot))
+        bot.loop.create_task(member_activity_flush_check(bot))
         logger.info("All background tasks started")
     else:
         logger.info("Background tasks already running; skipping re-start on reconnect")
@@ -297,7 +308,11 @@ async def on_message(message):
     if message.author.bot:
         # Global audit: log bot-authored messages with channel-aware context.
         if bot.user and message.author.id == bot.user.id:
-            is_dm_channel = isinstance(message.channel, (discord.DMChannel, discord.GroupChannel))
+            # Ephemeral interaction replies arrive without a guild_id, so
+            # discord.py files them under a placeholder DM channel -- they
+            # are not DMs, so log them separately.
+            is_ephemeral = message.flags.ephemeral
+            is_dm_channel = not is_ephemeral and isinstance(message.channel, (discord.DMChannel, discord.GroupChannel))
             dm_channel = message.channel
             recipient = getattr(dm_channel, "recipient", None)
             recipient_label = None
@@ -360,7 +375,8 @@ async def on_message(message):
                 )
             else:
                 logger.info(
-                    "Bot guild message: message_id=%s guild_id=%s channel_id=%s channel_type=%s "
+                    ("Bot ephemeral reply" if is_ephemeral else "Bot guild message") +
+                    ": message_id=%s guild_id=%s channel_id=%s channel_type=%s "
                     "type=%s flags=%s content=%r embeds=%s attachments=%s components=%s "
                     "interaction_name=%s interaction_user_id=%s reference_id=%s",
                     message.id,
@@ -380,23 +396,21 @@ async def on_message(message):
         return
     await bot.process_commands(message)
 
-    # Track last activity
-    try:
-        if message.guild:
-            if not db.connection_pool:
-                db.init_pool()
-            db.log_member_activity(message.guild.id, message.author.id, message.created_at)
-    except Exception as e:
-        logger.error(f"Failed to log activity: {e}")
+    # Track last activity -- buffered in memory, flushed to the DB
+    # periodically (see member_activity_flush_check) rather than written
+    # here directly; this runs on every message, so it can't risk a
+    # blocking DB call stalling the gateway heartbeat.
+    if message.guild:
+        record_member_activity(message.guild.id, message.author.id, message.created_at)
     
     # Handle replies to bot's messages - ping the original poster if they have notifications enabled
     await handle_reply_notification(message, bot)
     
-    # Process message links for replacement and embeds
-    processed_result = await process_message_links(message)
-    
-    # Send processed message if content was changed
-    await send_processed_message(message, processed_result, bot)
+    # Process message links for replacement and embeds, unless this message
+    # opens with the forum-mod bypass marker (see is_link_processing_exempt)
+    if not await is_link_processing_exempt(message, bot):
+        processed_result = await process_message_links(message)
+        await send_processed_message(message, processed_result, bot)
     
     # Counting channel logic (sequential counting with penalties)
     await handle_counting_message(message)
@@ -413,7 +427,6 @@ async def on_message_edit(before: discord.Message, after: discord.Message):
         # Defensive logging - ensure we never crash event handling
         logger.debug("on_message_edit event fired (could not introspect message objects)")
 
-    await log_message_edit_event(before, after)
     await handle_message_edit(before, after)
 
 
@@ -459,7 +472,6 @@ async def on_raw_message_edit(payload: discord.RawMessageUpdateEvent):
             logger.debug(f"Failed to fetch edited message {payload.message_id}: {e}")
             return
 
-        await log_message_edit_event(None, after)
         await handle_message_edit(None, after)
     except Exception as e:
         logger.error(f"on_raw_message_edit handler error: {e}")
@@ -467,14 +479,12 @@ async def on_raw_message_edit(payload: discord.RawMessageUpdateEvent):
 @bot.event
 async def on_message_delete(message: discord.Message):
     """Handle message deletions for mirrored messages"""
-    await log_message_delete_event(message)
     await handle_message_delete(message)
 
 @bot.event
 async def on_raw_message_delete(payload: discord.RawMessageDeleteEvent):
     """Clean up persistent panels when their source message is deleted."""
     try:
-        await log_raw_message_delete_event(payload)
         if payload.message_id in getattr(db, 'persistent_panel_ids', set()):
             db.delete_persistent_panel(payload.message_id)
             logger.info(f"Removed persistent panel record for message {payload.message_id}")
@@ -484,16 +494,11 @@ async def on_raw_message_delete(payload: discord.RawMessageDeleteEvent):
 
 @bot.event
 async def on_raw_reaction_add(payload: discord.RawReactionActionEvent):
-    """Handle reaction additions for starboard and the link-message
-    delete/edit/remove-embed shortcuts"""
-    await starboard.handle_raw_reaction(bot, payload)
+    """Handle reaction additions for the link-message
+    delete/edit/remove-embed shortcuts and rules-agreement tracking"""
     await handle_link_message_reaction(bot, payload)
+    await handle_rules_agreement_reaction(bot, payload)
 
-
-@bot.event
-async def on_raw_reaction_remove(payload: discord.RawReactionActionEvent):
-    """Handle reaction removals for starboard"""
-    await starboard.handle_raw_reaction(bot, payload)
 
 # Manual sync command (useful for testing) - keep as text command
 @bot.command()

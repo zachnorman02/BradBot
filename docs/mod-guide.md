@@ -9,13 +9,11 @@ Formatted to paste into Discord — each `##` section is sized to fit as its own
 **`/permissions channel access`** — allow or deny one user from a specific channel.
 - `channel`, `user`, `allow` (True = clear the deny, False = deny view/send/react/voice/threads)
 
-**`/permissions channel restriction_set`** — a standing rule based on a role, auto-enforced going forward.
-- `channel`, `blocking_role`, `mode`:
+**`/permissions channel restriction`** — a standing rule based on a role, auto-enforced going forward. Pick a channel, then a form sets the role and mode:
   - **Block** = members *with* the role can't see the channel
   - **Require** = members *without* the role can't see it
-- `/permissions channel restriction_remove` — remove a rule
-- `/permissions channel restriction_list` — see all configured rules
-- `/permissions channel restriction_apply` — re-apply rules to everyone right now (use after adding/editing one)
+  - **Remove** = delete the rule
+- `/permissions channel restriction_list` — see all rules. Its **Apply to current members** button (or the per-channel dropdown) re-applies them to everyone right now; use it after adding or editing one.
 
 **`/permissions channel visibility`** (or right-click a user → **Apps → Check Channel Access**) — see exactly which channels a user or role can/can't see. Give it a `user` for an exact answer, or a `role` for a best-effort estimate.
 
@@ -23,19 +21,15 @@ Formatted to paste into Discord — each `##` section is sized to fit as its own
 
 ## ✅ Rule Agreement
 
-**`/verify setup`** — opens a form to paste the message link(s) for your rules post(s). Reacting to these is how members "agree."
+**`/verify settings`** (admins) — one form: the verified role, whether to clear someone's rules reactions once they're verified or leave, the rules-message links to track, and **who can use `/verify check`** besides admins (leave it empty to let everyone).
 
-**`/verify set_verified_role`** — tell the bot which role means "verified," so it knows who to clean up after.
+**`/verify settings show:True`** — see the current setup (anyone can). Admins get a **Stop tracking** button there to wipe the tracked messages.
 
-**`/verify check`** — pick a user, see which rules messages they've reacted to (and whether they've agreed to all of them).
+**`/verify check`** — pick a user, see which rules messages they've reacted to (and whether they've agreed to all of them). Admins can press **Roles when they last left** for that member's roles at their last departure.
 
-**`/verify status`** — see current setup: tracked messages, verified role, and whether auto-cleanup is on.
+**`/verify cleanup`** (admins) — run the reaction cleanup now (`dry_run: True` to preview first).
 
-**`/verify remove_on_verify`** / **`/verify remove_on_leave`** — toggle automatically clearing someone's rules reactions once they're verified, or once they leave.
-
-**`/verify cleanup`** — manually run that cleanup now (`dry_run: True` to preview first).
-
-**`/verify clear`** — wipe the tracked-messages config entirely.
+Right-click a message → **Apps → Track For Rules Agreement / Untrack From Rules Agreement** to add or remove one rules message.
 
 ---
 
@@ -45,22 +39,14 @@ Formatted to paste into Discord — each `##` section is sized to fit as its own
 
 **`/permissions role temp`** — give a role for a limited time (e.g. `2h`, `1d`); it's removed automatically.
 
-**`/permissions role schedule`** — queue a role add/remove for a specific future time. `/permissions role schedule_list` to see what's queued, `schedule_delete` to cancel one.
+**`/permissions role schedule`** — queue a role add/remove for a specific future time. `/permissions role schedule_list` shows what's queued, with a dropdown to delete a pending one.
 
-**`/permissions deny add`** — block a specific user from *ever* receiving a specific role (even if someone tries to add it). `deny remove` undoes it, `deny check`/`deny list` to review, `deny log_set` to get a channel ping whenever someone tries to give the denied role anyway.
+**`/permissions deny set`** — block a specific user from *ever* receiving a specific role (even if someone tries to add it), or allow it again. `/permissions deny list` to review (give it a user and a role to check one pair), `/permissions deny log` to get a channel ping whenever someone tries to give the denied role anyway.
 
 **`/permissions mute`** — create/configure a server-wide mute role that blocks sending/reacting/speaking in every channel.
 
 ---
 
-## ⭐ Starboard & Reactions
+## Reactions
 
-**`/starboard set`** — configure a channel + emoji + reaction threshold as a starboard.
-
-Right-click any message → **Apps**:
-- **Force to Starboard** — post it immediately, ignoring the threshold
-- **Block from Starboard** — make sure it never gets starred
-- **Unblock from Starboard** — clear a previous force/block
-- **Check Reactions** — see who reacted (optionally filtered to one user or one emoji)
-
-`/starboard list` / `/starboard top` to review configured boards and the most-starred messages.
+Right-click any message → **Apps** → **Check Reactions** — see who reacted (optionally filtered to one user or one emoji).

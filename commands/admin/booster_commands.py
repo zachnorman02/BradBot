@@ -25,55 +25,56 @@ class AdminBoosterGroup(GuildOnlyGroup):
     def __init__(self):
         super().__init__(name="booster", description="Control which roles/users can get a booster role")
 
-    @app_commands.command(name="exclude", description="Prevent a role from ever being treated as someone's booster role")
-    @app_commands.describe(role="Role to exclude (e.g. an Admin role, a VIP award role)")
+    @app_commands.command(name="exclude", description="Exclude/include a role from ever being treated as someone's booster role")
+    @app_commands.describe(role="Role to target (e.g. an Admin role, a VIP award role)", action="Exclude or include")
+    @app_commands.choices(action=[
+        app_commands.Choice(name="Exclude", value="exclude"),
+        app_commands.Choice(name="Include", value="include"),
+    ])
     @owner_or_permissions(manage_roles=True)
-    async def exclude(self, interaction: discord.Interaction, role: discord.Role):
+    async def exclude(self, interaction: discord.Interaction, role: discord.Role, action: app_commands.Choice[str]):
         """Guards against the 'exactly one member' personal-role heuristic
         picking up a role that just happens to have a single current holder
         but isn't meant to be anyone's customizable booster role."""
+        if action.value == "include":
+            from commands.booster.helpers import remove_excluded_role
+
+            if remove_excluded_role(interaction.guild.id, role.id):
+                await send_success(interaction, f"{role.mention} can be detected as a booster role again.")
+            else:
+                await send_error(interaction, f"{role.mention} wasn't on the exclude list.")
+            return
+
         from commands.booster.helpers import add_excluded_role
 
         purged = add_excluded_role(interaction.guild.id, role.id)
         note = f" ({purged} saved DB record(s) for this role also cleared.)" if purged else ""
         await send_success(interaction, f"{role.mention} will no longer be detected as anyone's booster role.{note}")
 
-    @app_commands.command(name="include", description="Allow a previously-excluded role to be treated as a booster role again")
-    @app_commands.describe(role="Role to remove from the exclude list")
-    @owner_or_permissions(manage_roles=True)
-    async def include(self, interaction: discord.Interaction, role: discord.Role):
-        from commands.booster.helpers import remove_excluded_role
-
-        if remove_excluded_role(interaction.guild.id, role.id):
-            await send_success(interaction, f"{role.mention} can be detected as a booster role again.")
-        else:
-            await send_error(interaction, f"{role.mention} wasn't on the exclude list.")
-
-    @app_commands.command(name="list", description="List roles excluded from booster-role detection")
+    @app_commands.command(name="list", description="List roles and users excluded from booster-role handling")
     @owner_or_permissions(manage_roles=True)
     async def list(self, interaction: discord.Interaction):
-        from commands.booster.helpers import get_excluded_role_ids
+        """Both exclusion lists in one reply (formerly list + list_users)."""
+        from commands.booster.helpers import get_excluded_role_ids, get_excluded_user_ids
 
-        excluded_ids = get_excluded_role_ids(interaction.guild.id)
-        if not excluded_ids:
-            await interaction.response.send_message("No roles are currently excluded from booster-role detection.", ephemeral=True)
-            return
+        guild = interaction.guild
+        roles = [(r.mention if (r := guild.get_role(rid)) else f"`{rid}` (deleted role)")
+                 for rid in get_excluded_role_ids(guild.id)]
+        users = [f"<@{uid}>" for uid in get_excluded_user_ids(guild.id)]
+        embed = discord.Embed(title="🚫 Booster Exclusions", color=discord.Color.blurple())
 
-        lines = []
-        for role_id in excluded_ids:
-            role = interaction.guild.get_role(role_id)
-            lines.append(f"• {role.mention if role else f'`{role_id}` (deleted role)'}")
-        await interaction.response.send_message("**Excluded from booster-role detection:**\n" + "\n".join(lines), ephemeral=True)
+        def field(items, none):
+            text, shown = "", 0
+            for item in items:
+                if len(text) + len(item) + 3 > 1000:
+                    text += f"\n…and {len(items) - shown} more"
+                    break
+                text += f"\n• {item}"
+                shown += 1
+            return text.strip() or none
 
-    @app_commands.command(name="list_users", description="List users excluded from automatic booster-role creation")
-    @owner_or_permissions(manage_roles=True)
-    async def list_users(self, interaction: discord.Interaction):
-        from commands.booster.helpers import get_excluded_user_ids
-
-        excluded_ids = get_excluded_user_ids(interaction.guild.id)
-        if not excluded_ids:
-            await interaction.response.send_message("No users are currently excluded from automatic booster-role creation.", ephemeral=True)
-            return
-
-        lines = [f"• <@{user_id}>" for user_id in excluded_ids]
-        await interaction.response.send_message("**Excluded from automatic booster-role creation:**\n" + "\n".join(lines), ephemeral=True)
+        embed.add_field(name=f"Roles never treated as a booster role ({len(roles)})",
+                        value=field(roles, "None"), inline=False)
+        embed.add_field(name=f"Users without automatic booster roles ({len(users)})",
+                        value=field(users, "None"), inline=False)
+        await interaction.response.send_message(embed=embed, ephemeral=True)

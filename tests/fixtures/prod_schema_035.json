@@ -1,0 +1,1942 @@
+{
+ "schema": "app",
+ "dialect": "dsql",
+ "tables": {
+  "alarms": {
+   "columns": [
+    [
+     "id",
+     "text",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "creator_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "message",
+     "text",
+     true,
+     null
+    ],
+    [
+     "tts",
+     "boolean",
+     true,
+     "false"
+    ],
+    [
+     "tone",
+     "boolean",
+     true,
+     "false"
+    ],
+    [
+     "alternate",
+     "boolean",
+     true,
+     "false"
+    ],
+    [
+     "repeat",
+     "integer",
+     true,
+     "1"
+    ],
+    [
+     "interval_seconds",
+     "integer",
+     true,
+     null
+    ],
+    [
+     "fire_at",
+     "timestamp",
+     false,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "fired",
+     "boolean",
+     true,
+     "false"
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {
+    "alarms_guild_id_idx": "CREATE INDEX alarms_guild_id_idx ON <schema>.alarms (guild_id)",
+    "alarms_fire_at_idx": "CREATE INDEX alarms_fire_at_idx ON <schema>.alarms (fire_at)"
+   },
+   "batch_size": 833
+  },
+  "birthdays": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "year",
+     "integer",
+     true,
+     null
+    ],
+    [
+     "month",
+     "integer",
+     false,
+     null
+    ],
+    [
+     "day",
+     "integer",
+     true,
+     null
+    ],
+    [
+     "last_announced",
+     "date",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "guild_id",
+    "user_id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "booster_roles": {
+   "columns": [
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "role_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "role_name",
+     "text",
+     false,
+     null
+    ],
+    [
+     "color_hex",
+     "text",
+     false,
+     null
+    ],
+    [
+     "color_type",
+     "text",
+     false,
+     "'solid'::text"
+    ],
+    [
+     "icon_hash",
+     "text",
+     true,
+     null
+    ],
+    [
+     "icon_data",
+     "bytea",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     false,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     false,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "secondary_color_hex",
+     "text",
+     true,
+     null
+    ],
+    [
+     "tertiary_color_hex",
+     "text",
+     true,
+     null
+    ]
+   ],
+   "pk": [
+    "user_id",
+    "guild_id"
+   ],
+   "uniques": {},
+   "indexes": {
+    "booster_roles_guild_id_idx": "CREATE INDEX booster_roles_guild_id_idx ON <schema>.booster_roles (guild_id)"
+   },
+   "batch_size": 1250
+  },
+  "channel_restrictions": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "blocking_role_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "mode",
+     "varchar(16)",
+     true,
+     null
+    ]
+   ],
+   "pk": [
+    "guild_id",
+    "channel_id",
+    "blocking_role_id"
+   ],
+   "uniques": {},
+   "indexes": {
+    "channel_restrictions_guild_id_idx": "CREATE INDEX channel_restrictions_guild_id_idx ON <schema>.channel_restrictions (guild_id)"
+   },
+   "batch_size": 1250
+  },
+  "command_bans": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "command",
+     "text",
+     false,
+     null
+    ],
+    [
+     "reason",
+     "text",
+     true,
+     "''::text"
+    ],
+    [
+     "banned_by",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "guild_id",
+    "user_id",
+    "command"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "command_toggles": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "command",
+     "text",
+     false,
+     null
+    ],
+    [
+     "enabled",
+     "boolean",
+     true,
+     "true"
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "guild_id",
+    "command"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "conditional_role_configs": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "role_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "role_name",
+     "varchar(100)",
+     true,
+     null
+    ],
+    [
+     "blocking_role_ids",
+     "text",
+     true,
+     null
+    ],
+    [
+     "deferral_role_ids",
+     "text",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "guild_id",
+    "role_id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "conditional_role_eligibility": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "role_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "marked_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "marked_by_user_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "notes",
+     "text",
+     true,
+     null
+    ]
+   ],
+   "pk": [
+    "guild_id",
+    "user_id",
+    "role_id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "counting_configs": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "idiot_role_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "next_number",
+     "bigint",
+     true,
+     "1"
+    ],
+    [
+     "last_user_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "guild_id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "echo_logs": {
+   "columns": [
+    [
+     "id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "message_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "message",
+     "text",
+     false,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "username",
+     "text",
+     true,
+     null
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "guild_settings": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "setting_name",
+     "varchar",
+     false,
+     null
+    ],
+    [
+     "setting_value",
+     "text",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     false,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     false,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "guild_id",
+    "setting_name"
+   ],
+   "uniques": {},
+   "indexes": {
+    "guild_settings_guild_id_idx": "CREATE INDEX guild_settings_guild_id_idx ON <schema>.guild_settings (guild_id)"
+   },
+   "batch_size": 1250
+  },
+  "member_activity": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "last_message_at",
+     "timestamp",
+     false,
+     null
+    ]
+   ],
+   "pk": [
+    "guild_id",
+    "user_id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "message_audit_logs": {
+   "columns": [
+    [
+     "id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "message_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "event_type",
+     "varchar(16)",
+     false,
+     null
+    ],
+    [
+     "old_content",
+     "text",
+     true,
+     null
+    ],
+    [
+     "new_content",
+     "text",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "message_mirrors": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "source_channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "target_channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "guild_id",
+    "source_channel_id",
+    "target_channel_id"
+   ],
+   "uniques": {},
+   "indexes": {
+    "message_mirrors_guild_id_idx": "CREATE INDEX message_mirrors_guild_id_idx ON <schema>.message_mirrors (guild_id)",
+    "message_mirrors_source_channel_id_idx": "CREATE INDEX message_mirrors_source_channel_id_idx ON <schema>.message_mirrors (source_channel_id)"
+   },
+   "batch_size": 833
+  },
+  "message_tracking": {
+   "columns": [
+    [
+     "message_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "original_url",
+     "text",
+     true,
+     null
+    ],
+    [
+     "fixed_url",
+     "text",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "message_id"
+   ],
+   "uniques": {},
+   "indexes": {
+    "message_tracking_user_id_idx": "CREATE INDEX message_tracking_user_id_idx ON <schema>.message_tracking (user_id)",
+    "message_tracking_guild_id_idx": "CREATE INDEX message_tracking_guild_id_idx ON <schema>.message_tracking (guild_id)"
+   },
+   "batch_size": 833
+  },
+  "mirrored_messages": {
+   "columns": [
+    [
+     "original_message_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "original_channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "mirror_message_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "mirror_channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "original_message_id",
+    "mirror_channel_id"
+   ],
+   "uniques": {},
+   "indexes": {
+    "mirrored_messages_original_message_id_idx": "CREATE INDEX mirrored_messages_original_message_id_idx ON <schema>.mirrored_messages (original_message_id)",
+    "mirrored_messages_mirror_message_id_idx": "CREATE INDEX mirrored_messages_mirror_message_id_idx ON <schema>.mirrored_messages (mirror_message_id)"
+   },
+   "batch_size": 833
+  },
+  "persistent_panels": {
+   "columns": [
+    [
+     "message_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "panel_type",
+     "varchar(100)",
+     false,
+     null
+    ],
+    [
+     "metadata",
+     "text",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "message_id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "poll_responses": {
+   "columns": [
+    [
+     "id",
+     "integer",
+     false,
+     null
+    ],
+    [
+     "poll_id",
+     "integer",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "username",
+     "text",
+     false,
+     null
+    ],
+    [
+     "response_text",
+     "text",
+     false,
+     null
+    ],
+    [
+     "submitted_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {
+    "poll_responses_poll_id_user_id_key": [
+     "poll_id",
+     "user_id"
+    ]
+   },
+   "indexes": {
+    "poll_responses_poll_id_idx": "CREATE INDEX poll_responses_poll_id_idx ON <schema>.poll_responses (poll_id)"
+   },
+   "batch_size": 833
+  },
+  "polls": {
+   "columns": [
+    [
+     "id",
+     "integer",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "creator_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "question",
+     "text",
+     false,
+     null
+    ],
+    [
+     "message_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "is_active",
+     "boolean",
+     true,
+     "true"
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "max_responses",
+     "integer",
+     true,
+     null
+    ],
+    [
+     "close_at",
+     "timestamp",
+     true,
+     null
+    ],
+    [
+     "show_responses",
+     "boolean",
+     true,
+     null
+    ],
+    [
+     "public_results",
+     "boolean",
+     true,
+     null
+    ],
+    [
+     "allow_multiple_responses",
+     "boolean",
+     true,
+     null
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {
+    "polls_guild_id_is_active_idx": "CREATE INDEX polls_guild_id_is_active_idx ON <schema>.polls (guild_id, is_active)"
+   },
+   "batch_size": 1250
+  },
+  "reminders": {
+   "columns": [
+    [
+     "id",
+     "integer",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "message",
+     "text",
+     false,
+     null
+    ],
+    [
+     "remind_at",
+     "timestamp",
+     false,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "is_sent",
+     "boolean",
+     true,
+     "false"
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "role_denies": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "role_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "created_by_user_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "notes",
+     "text",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "log_channel_id",
+     "bigint",
+     true,
+     null
+    ]
+   ],
+   "pk": [
+    "guild_id",
+    "user_id",
+    "role_id"
+   ],
+   "uniques": {},
+   "indexes": {
+    "role_denies_guild_id_user_id_idx": "CREATE INDEX role_denies_guild_id_user_id_idx ON <schema>.role_denies (guild_id, user_id)"
+   },
+   "batch_size": 1250
+  },
+  "role_deny_attempt_logs": {
+   "columns": [
+    [
+     "id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "role_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "source",
+     "varchar(64)",
+     false,
+     null
+    ],
+    [
+     "actor_user_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "notes",
+     "text",
+     true,
+     null
+    ],
+    [
+     "attempted_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {
+    "role_deny_attempt_logs_guild_id_attempted_at_idx": "CREATE INDEX role_deny_attempt_logs_guild_id_attempted_at_idx ON <schema>.role_deny_attempt_logs (guild_id, attempted_at)"
+   },
+   "batch_size": 1250
+  },
+  "role_rules": {
+   "columns": [
+    [
+     "id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "rule_name",
+     "varchar(100)",
+     false,
+     null
+    ],
+    [
+     "trigger_role_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "roles_to_add",
+     "text",
+     true,
+     null
+    ],
+    [
+     "roles_to_remove",
+     "text",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {
+    "role_rules_guild_id_rule_name_key": [
+     "guild_id",
+     "rule_name"
+    ]
+   },
+   "indexes": {
+    "role_rules_guild_id_idx": "CREATE INDEX role_rules_guild_id_idx ON <schema>.role_rules (guild_id)"
+   },
+   "batch_size": 833
+  },
+  "rules_agreement": {
+   "columns": [
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "message_data",
+     "text",
+     false,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "guild_id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "saved_emojis": {
+   "columns": [
+    [
+     "id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "name",
+     "varchar(100)",
+     false,
+     null
+    ],
+    [
+     "image_data",
+     "bytea",
+     false,
+     null
+    ],
+    [
+     "animated",
+     "boolean",
+     true,
+     "false"
+    ],
+    [
+     "is_sticker",
+     "boolean",
+     true,
+     "false"
+    ],
+    [
+     "sticker_description",
+     "text",
+     true,
+     null
+    ],
+    [
+     "saved_by_user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "saved_from_guild_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "notes",
+     "text",
+     true,
+     null
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {
+    "saved_emojis_name_idx": "CREATE INDEX saved_emojis_name_idx ON <schema>.saved_emojis (name)"
+   },
+   "batch_size": 1250
+  },
+  "scheduled_roles": {
+   "columns": [
+    [
+     "id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "role_ids_to_add",
+     "text",
+     true,
+     null
+    ],
+    [
+     "role_ids_to_remove",
+     "text",
+     true,
+     null
+    ],
+    [
+     "run_at",
+     "timestamp",
+     false,
+     null
+    ],
+    [
+     "created_by",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "status",
+     "varchar(16)",
+     true,
+     "'pending'::character varying"
+    ],
+    [
+     "last_error",
+     "text",
+     true,
+     null
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "schema_migrations": {
+   "columns": [
+    [
+     "version",
+     "varchar(10)",
+     false,
+     null
+    ],
+    [
+     "description",
+     "text",
+     true,
+     null
+    ],
+    [
+     "applied_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "version"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "starboard_boards": {
+   "columns": [
+    [
+     "id",
+     "integer",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "emoji",
+     "text",
+     false,
+     null
+    ],
+    [
+     "threshold",
+     "integer",
+     false,
+     null
+    ],
+    [
+     "allow_nsfw",
+     "boolean",
+     true,
+     "false"
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "starboard_posts": {
+   "columns": [
+    [
+     "message_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "board_id",
+     "integer",
+     false,
+     null
+    ],
+    [
+     "star_message_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "author_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "current_count",
+     "integer",
+     true,
+     "0"
+    ],
+    [
+     "forced",
+     "boolean",
+     true,
+     "false"
+    ],
+    [
+     "blocked",
+     "boolean",
+     true,
+     "false"
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "message_id",
+    "board_id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "task_logs": {
+   "columns": [
+    [
+     "id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "task_name",
+     "varchar(100)",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "started_at",
+     "timestamp",
+     false,
+     null
+    ],
+    [
+     "completed_at",
+     "timestamp",
+     true,
+     null
+    ],
+    [
+     "status",
+     "varchar(20)",
+     false,
+     null
+    ],
+    [
+     "details",
+     "text",
+     true,
+     null
+    ],
+    [
+     "error_message",
+     "text",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "timers": {
+   "columns": [
+    [
+     "id",
+     "integer",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "message_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "label",
+     "text",
+     true,
+     null
+    ],
+    [
+     "end_time",
+     "timestamp",
+     false,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "is_complete",
+     "boolean",
+     true,
+     "false"
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "tts_logs": {
+   "columns": [
+    [
+     "id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "user_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "username",
+     "text",
+     false,
+     null
+    ],
+    [
+     "channel_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "voice_channel_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "message_id",
+     "bigint",
+     true,
+     null
+    ],
+    [
+     "text",
+     "text",
+     false,
+     null
+    ],
+    [
+     "voice",
+     "text",
+     true,
+     null
+    ],
+    [
+     "engine",
+     "text",
+     true,
+     null
+    ],
+    [
+     "language",
+     "text",
+     true,
+     null
+    ],
+    [
+     "announce_author",
+     "boolean",
+     true,
+     "false"
+    ],
+    [
+     "post_text",
+     "boolean",
+     true,
+     "true"
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "provider",
+     "text",
+     true,
+     null
+    ]
+   ],
+   "pk": [
+    "id"
+   ],
+   "uniques": {},
+   "indexes": {},
+   "batch_size": 2500
+  },
+  "user_settings": {
+   "columns": [
+    [
+     "entity_type",
+     "varchar",
+     false,
+     null
+    ],
+    [
+     "entity_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "guild_id",
+     "bigint",
+     false,
+     null
+    ],
+    [
+     "setting_name",
+     "varchar",
+     false,
+     null
+    ],
+    [
+     "setting_value",
+     "text",
+     true,
+     null
+    ],
+    [
+     "created_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ],
+    [
+     "updated_at",
+     "timestamp",
+     true,
+     "CURRENT_TIMESTAMP"
+    ]
+   ],
+   "pk": [
+    "entity_type",
+    "entity_id",
+    "guild_id",
+    "setting_name"
+   ],
+   "uniques": {},
+   "indexes": {
+    "user_settings_setting_name_idx": "CREATE INDEX user_settings_setting_name_idx ON <schema>.user_settings (setting_name)"
+   },
+   "batch_size": 1250
+  }
+ },
+ "migrations": [
+  "001",
+  "002",
+  "003",
+  "004",
+  "005",
+  "006",
+  "007",
+  "008",
+  "009",
+  "010",
+  "011",
+  "012",
+  "013",
+  "014",
+  "015",
+  "016",
+  "017",
+  "018",
+  "019",
+  "020",
+  "021",
+  "022",
+  "023",
+  "024",
+  "025",
+  "026",
+  "027",
+  "028",
+  "029",
+  "030",
+  "031",
+  "032",
+  "033",
+  "035"
+ ],
+ "note": "Production app schema structure (no data) at migration 035, 2026-12-17, from schema_tools.py inspect. Used by tests/test_baseline.py to check Migration044 brings it to the baseline. Delete with Migration044."
+}

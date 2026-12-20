@@ -8,14 +8,14 @@ Welcome! This wiki mirrors the most important information about running and exte
 - [Deployment & Operations](Deployment) – systemd service, Secrets Manager, syncing commands.
 - [Command Reference](Commands) – every slash command group and Apps context menu with parameters + tips.
 - [User Guide](User-Guide) – editing/deleting link messages, customizing your booster role.
-- [Mod Guide](Mod-Guide) – channel permissions, rule agreement, roles, starboard.
+- [Mod Guide](Mod-Guide) – channel permissions, rule agreement, roles.
 
 ## ✨ Highlights
 
 - **Admin automation:** interactive `/admin panels`, persistent panels, automation/conditional roles (`/permissions automation|conditional`), `/admin ops sync`, and text `:resync`.
 - **Community engagement:** `/issues panel` (issues or discussions), feature-rich `/poll` suite, reminders/timers, `/echo`, plus "Edit Bot Message"/"Delete Bot Message" Apps context menus for link replacements.
-- **Counting channel:** `/admin config counting_config` + `/admin config counting_set_number` to run a counting game with math expressions, anti-double-posting, penalty role (24h), and reset/disable controls.
-- **Voice & TTS:** `/voice tts` with queues, default voices, `/voice filter_voices`, `/voice join/leave`, `/voice show_tts_options`.
+- **Counting channel:** `/admin config counting_config` (including `next_number`) to run a counting game with math expressions, anti-double-posting, penalty role (24h), and reset/disable controls.
+- **Voice & TTS:** `/voice tts` with queues, default voices, `/voice tts_options`, `/voice join/leave`.
 - **Conversion tools:** `/convert testosterone/temperature/length/weight/liquid/currency/timezone/shoe`.
 - **Booster roles:** `/booster role customize` (Modal-based name/color/holographic/icon editing) and `/booster role restore`; roles are auto-removed when someone stops boosting and auto-restored (with saved appearance) when they boost again.
 - **Secrets-aware deployment:** loads `.env` then automatically hydrates secrets from AWS Secrets Manager (`BradBot/creds` by default) — set `SKIP_SECRETS_MANAGER=1` to skip that lookup for local runs.

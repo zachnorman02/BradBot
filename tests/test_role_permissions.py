@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from utils.role_permissions import check_role_hierarchy, check_role_action_allowed
+from utils.role_permissions import check_role_hierarchy
 
 
 class FakeRole:
@@ -90,12 +90,3 @@ def test_fully_permitted_change_returns_none():
     assert check_role_hierarchy(actor, bot, role) is None
 
 
-def test_check_role_action_allowed_denied():
-    role = FakeRole(5, name="Blocked")
-    error = check_role_action_allowed(123, role, is_denied=lambda guild_id, role_id: True)
-    assert error is not None and "restricted" in error
-
-
-def test_check_role_action_allowed_not_denied():
-    role = FakeRole(5)
-    assert check_role_action_allowed(123, role, is_denied=lambda guild_id, role_id: False) is None

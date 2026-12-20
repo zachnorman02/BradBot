@@ -61,3 +61,57 @@ def test_reddit_subreddit_comments_url_is_not_rewritten_to_vxreddit():
     assert result is not None
     assert "vxreddit.com" not in result["new_content"]
     assert "reddit.com/r/python/comments/abc123/example_post" in result["new_content"]
+
+
+def test_spoilered_link_keeps_closing_marker_outside_link():
+    result = _run_process("look ||https://twitter.com/user/status/12345||")
+
+    assert result is not None
+    assert result["fixed_urls"] == {
+        "https://twitter.com/user/status/12345": "https://fxtwitter.com/user/status/12345"
+    }
+    assert result["new_content"] == (
+        "<@1>: look ||[Twitter](https://fxtwitter.com/user/status/12345)||"
+    )
+
+
+def test_spoilered_link_with_trailing_text():
+    result = _run_process("||https://tiktok.com/ZNRQtb3Xh|| lol")
+
+    assert result is not None
+    assert "||[" in result["new_content"]
+    assert "(https://a.tnktok.com/ZNRQtb3Xh)|| lol" in result["new_content"]
+
+
+def test_spoilered_amp_link_keeps_closing_marker_outside_url():
+    import asyncio
+    from utils.helpers import fix_amp_links
+
+    fixed = asyncio.run(fix_amp_links("||https://www.google.com/amp/s/example.com/story||"))
+
+    assert fixed == "||https://example.com/story||"
+
+
+def _run_with_fake_embedez(monkeypatch, content: str):
+    import core.message_processing as mp
+
+    async def fake_embedez(url):
+        return "https://embedez.example/embed"
+
+    monkeypatch.setattr(mp, "get_embedez_link", fake_embedez)
+    return _run_process(content)
+
+
+def test_embedez_line_is_spoilered_when_source_link_is(monkeypatch):
+    result = _run_with_fake_embedez(monkeypatch, "||https://weibo.com/123/abc||")
+
+    assert result is not None
+    assert result["embedez_url"] == "https://embedez.example/embed"
+    assert result["new_content"].endswith("\n-# ||[EmbedEZ](https://embedez.example/embed)||")
+
+
+def test_embedez_line_is_not_spoilered_for_plain_link(monkeypatch):
+    result = _run_with_fake_embedez(monkeypatch, "https://weibo.com/123/abc")
+
+    assert result is not None
+    assert result["new_content"].endswith("\n-# [EmbedEZ](https://embedez.example/embed)")

@@ -1,9 +1,6 @@
 """
 Cookie handling utilities for BradBot
 """
-import os
-import json
-import tempfile
 
 
 async def fetch_youtube_cookies():
@@ -17,15 +14,3 @@ async def fetch_youtube_cookies():
     print("[COOKIES] Browser-based cookie fetching is disabled")
     return None
 
-
-def validate_cookies_file(cookie_file_path):
-    """Check if cookie file exists and is readable."""
-    if not cookie_file_path or not os.path.exists(cookie_file_path):
-        return False
-
-    try:
-        with open(cookie_file_path, 'r') as f:
-            content = f.read()
-            return len(content.strip()) > 0
-    except:
-        return False

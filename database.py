@@ -3,6 +3,7 @@ Database connection and utilities for BradBot
 Supports Aurora DSQL with IAM authentication
 """
 import os
+import re
 import json
 import time
 import boto3
@@ -11,11 +12,21 @@ from psycopg2 import pool
 from dotenv import load_dotenv
 from typing import Optional
 
+from utils.logger import logger
+
 load_dotenv()
+
+# Every execute_query/execute_many call runs synchronously on whatever
+# thread calls it -- when that's the bot's event loop thread (most
+# callers), a slow call blocks Discord gateway heartbeats right along with
+# it. This doesn't fix that; it just makes a slow call visible in the logs
+# instead of showing up only as an unexplained gateway RESUME later.
+SLOW_QUERY_THRESHOLD_SECONDS = 1.0
+
 
 class Database:
     """Database connection manager for BradBot"""
-    
+
     def __init__(self):
         self.host = os.getenv('DB_HOST')
         self.port = int(os.getenv('DB_PORT', '5432'))
@@ -23,22 +34,25 @@ class Database:
         self.user = os.getenv('DB_USER', 'bradbotrole')
         self.use_iam_auth = os.getenv('USE_IAM_AUTH', 'true').lower() == 'true'
         self.region = os.getenv('AWS_REGION', 'us-east-1')
+        # "dsql" (production, Aurora DSQL) or "postgres" (local Docker /
+        # plain PostgreSQL). Defaults to dsql so production is unaffected
+        # unless this is explicitly set.
+        self.dialect = os.getenv('DB_DIALECT', 'dsql').strip().lower()
+        if self.dialect not in ('dsql', 'postgres'):
+            raise ValueError(f"DB_DIALECT must be 'dsql' or 'postgres', got {self.dialect!r}")
+        # Which schema holds the bot's tables. "app" is production; branch
+        # deploys point the bot at a staging copy (e.g. "app_staging"). All
+        # SQL in the codebase is written against "app" and retargeted in
+        # _adapt_query, so the default leaves every query byte-for-byte as-is.
+        self.schema = os.getenv('DB_SCHEMA', 'app').strip()
+        if not self._SCHEMA_NAME_RE.match(self.schema):
+            raise ValueError(f"DB_SCHEMA must be a lowercase identifier (letters, digits, _), got {self.schema!r}")
         self.connection_pool: Optional[pool.SimpleConnectionPool] = None
         self.persistent_panel_ids = set()
         
     def _get_iam_token(self) -> str:
         """Generate IAM authentication token for Aurora DSQL"""
         session = boto3.Session(region_name=self.region)
-        
-        # Debug: Print AWS identity being used for authentication
-        try:
-            sts_client = session.client('sts', region_name=self.region)
-            identity = sts_client.get_caller_identity()
-            print(f"DEBUG IAM TOKEN: Using identity ARN: {identity['Arn']}")
-            print(f"DEBUG IAM TOKEN: Account: {identity['Account']}, UserId: {identity['UserId']}")
-        except Exception as e:
-            print(f"DEBUG IAM TOKEN: Failed to get caller identity: {e}")
-        
         dsql_client = session.client('dsql', region_name=self.region)
         
         # Generate authentication token
@@ -126,9 +140,47 @@ class Database:
             self.connection_pool.closeall()
             self.connection_pool = None
     
+    _ASYNC_INDEX_RE = re.compile(r'\bINDEX\s+ASYNC\b', re.IGNORECASE)
+    _SCHEMA_NAME_RE = re.compile(r'^[a-z_][a-z0-9_]*$')
+    # "app.<identifier>" not preceded by a word character or dot (so
+    # "whatsapp.com" / "x.app.y" are left alone).
+    _SCHEMA_QUALIFIED_RE = re.compile(r'(?<![\w.])app\.(?=["A-Za-z_])')
+    # "SCHEMA app" in CREATE SCHEMA / GRANT ... IN SCHEMA statements.
+    _SCHEMA_KEYWORD_RE = re.compile(r'\b(SCHEMA\s+(?:IF\s+NOT\s+EXISTS\s+)?)app\b', re.IGNORECASE)
+    # The 'app' string literal, as used in information_schema lookups
+    # (table_schema = 'app').
+    _SCHEMA_LITERAL_RE = re.compile(r"'app'")
+
+    def retarget_schema(self, query: str, schema: str = None) -> str:
+        """Rewrite references to the "app" schema to `schema` (default:
+        DB_SCHEMA). A no-op when the target is "app"."""
+        schema = schema or self.schema
+        if schema == 'app':
+            return query
+        query = self._SCHEMA_QUALIFIED_RE.sub(f'{schema}.', query)
+        query = self._SCHEMA_KEYWORD_RE.sub(lambda m: m.group(1) + schema, query)
+        return self._SCHEMA_LITERAL_RE.sub(f"'{schema}'", query)
+
+    def _adapt_query(self, query: str) -> str:
+        """Adapt a query to this connection's schema and dialect.
+
+        - Schema: queries are written against "app"; retarget_schema points
+          them at DB_SCHEMA (no-op for "app").
+        - Dialect: queries (migrations especially) are written for Aurora
+          DSQL. The only DSQL-specific syntax plain Postgres rejects is
+          CREATE INDEX ASYNC, so on DB_DIALECT=postgres that becomes an
+          ordinary CREATE INDEX.
+        """
+        query = self.retarget_schema(query)
+        if self.dialect == 'postgres':
+            return self._ASYNC_INDEX_RE.sub('INDEX', query)
+        return query
+
     def execute_query(self, query: str, params: tuple = None, fetch: bool = True):
         """Execute a query and return results"""
+        query = self._adapt_query(query)
         conn = None
+        start = time.monotonic()
         try:
             conn = self.get_connection()
             with conn.cursor() as cursor:
@@ -148,10 +200,38 @@ class Database:
         finally:
             if conn:
                 self.release_connection(conn)
-    
+            self._warn_if_slow(start, query)
+
+    def execute_optional(self, query: str, params: tuple = None):
+        """Run a statement and return its rows if it produced a result set
+        (e.g. the job id from CREATE INDEX ASYNC on Aurora DSQL), else None."""
+        query = self._adapt_query(query)
+        conn = None
+        start = time.monotonic()
+        try:
+            conn = self.get_connection()
+            with conn.cursor() as cursor:
+                cursor.execute(query, params)
+                rows = cursor.fetchall() if cursor.description else None
+                conn.commit()
+                return rows
+        except Exception:
+            if conn:
+                try:
+                    conn.rollback()
+                except Exception:
+                    pass
+            raise
+        finally:
+            if conn:
+                self.release_connection(conn)
+            self._warn_if_slow(start, query)
+
     def execute_many(self, query: str, params_list: list):
         """Execute a query with multiple parameter sets"""
+        query = self._adapt_query(query)
         conn = None
+        start = time.monotonic()
         try:
             conn = self.get_connection()
             with conn.cursor() as cursor:
@@ -167,7 +247,28 @@ class Database:
         finally:
             if conn:
                 self.release_connection(conn)
-    
+            self._warn_if_slow(start, query)
+
+    def grant_admin_access(self, schema: str = None) -> bool:
+        """GRANT ALL on every table in `schema` (default: DB_SCHEMA) to the
+        `admin` role. On Aurora DSQL admin isn't a superuser and nothing sets
+        default privileges, so a table the bot creates is invisible to admin
+        (e.g. in the AWS console query editor) until this runs. Called after
+        migrations, schema copies, and at startup. Returns False where there's
+        no admin role (plain local Postgres)."""
+        schema = schema or self.schema
+        if not self._SCHEMA_NAME_RE.match(schema):
+            raise ValueError(f"bad schema name {schema!r}")
+        if not self.execute_query("SELECT 1 FROM pg_roles WHERE rolname = 'admin'"):
+            return False
+        self.execute_query(f"GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA {schema} TO admin", fetch=False)
+        return True
+
+    def _warn_if_slow(self, start: float, query: str) -> None:
+        elapsed = time.monotonic() - start
+        if elapsed > SLOW_QUERY_THRESHOLD_SECONDS:
+            logger.warning(f"Slow DB call ({elapsed:.2f}s): {' '.join(query.split())[:200]}")
+
     # User preference methods
     def get_user_reply_notifications(self, user_id: int, guild_id: Optional[int]) -> bool:
         """Get user's reply notification preference. Defaults to True if not set.
@@ -686,198 +787,6 @@ class Database:
             if response_count >= poll['max_responses']:
                 self.close_poll(poll_id)
 
-    # Starboard methods
-    def upsert_starboard_board(self, guild_id: int, channel_id: int, emoji: str, threshold: int, allow_nsfw: bool) -> int:
-        """Create or update a starboard for a guild/channel."""
-        existing = self.execute_query(
-            "SELECT id FROM app.starboard_boards WHERE guild_id = %s AND channel_id = %s",
-            (guild_id, channel_id)
-        )
-        if existing:
-            board_id = existing[0][0]
-            update_query = """
-            UPDATE app.starboard_boards
-            SET emoji = %s, threshold = %s, allow_nsfw = %s, created_at = created_at
-            WHERE id = %s
-            """
-            self.execute_query(update_query, (emoji, threshold, allow_nsfw, board_id), fetch=False)
-            return board_id
-        next_id = self.execute_query("SELECT COALESCE(MAX(id), 0) + 1 FROM app.starboard_boards")[0][0]
-        insert_query = """
-        INSERT INTO app.starboard_boards (id, guild_id, channel_id, emoji, threshold, allow_nsfw)
-        VALUES (%s, %s, %s, %s, %s, %s)
-        """
-        self.execute_query(insert_query, (next_id, guild_id, channel_id, emoji, threshold, allow_nsfw), fetch=False)
-        return next_id
-
-    def delete_starboard_board(self, guild_id: int, channel_id: int):
-        self.execute_query(
-            "DELETE FROM app.starboard_boards WHERE guild_id = %s AND channel_id = %s",
-            (guild_id, channel_id),
-            fetch=False
-        )
-
-    def get_starboard_boards(self, guild_id: int) -> list[dict]:
-        query = """
-        SELECT id, channel_id, emoji, threshold, allow_nsfw
-        FROM app.starboard_boards
-        WHERE guild_id = %s
-        ORDER BY channel_id
-        """
-        rows = self.execute_query(query, (guild_id,))
-        return [
-            {
-                'id': row[0],
-                'channel_id': row[1],
-                'emoji': row[2],
-                'threshold': row[3],
-                'allow_nsfw': row[4]
-            } for row in rows
-        ]
-
-    def get_starboard_board(self, guild_id: int, channel_id: int) -> Optional[dict]:
-        query = """
-        SELECT id, channel_id, emoji, threshold, allow_nsfw
-        FROM app.starboard_boards
-        WHERE guild_id = %s AND channel_id = %s
-        """
-        rows = self.execute_query(query, (guild_id, channel_id))
-        if rows:
-            row = rows[0]
-            return {
-                'id': row[0],
-                'channel_id': row[1],
-                'emoji': row[2],
-                'threshold': row[3],
-                'allow_nsfw': row[4]
-            }
-        return None
-
-    def get_starboard_boards_by_emoji(self, guild_id: int, emoji: str) -> list[dict]:
-        query = """
-        SELECT id, channel_id, emoji, threshold, allow_nsfw
-        FROM app.starboard_boards
-        WHERE guild_id = %s AND emoji = %s
-        """
-        rows = self.execute_query(query, (guild_id, emoji))
-        return [
-            {
-                'id': row[0],
-                'channel_id': row[1],
-                'emoji': row[2],
-                'threshold': row[3],
-                'allow_nsfw': row[4]
-            } for row in rows
-        ]
-
-    def get_starboard_post(self, message_id: int, board_id: int) -> Optional[dict]:
-        query = """
-        SELECT message_id, board_id, star_message_id, guild_id, channel_id, author_id,
-               current_count, forced, blocked
-        FROM app.starboard_posts
-        WHERE message_id = %s AND board_id = %s
-        """
-        rows = self.execute_query(query, (message_id, board_id))
-        if rows:
-            row = rows[0]
-            return {
-                'message_id': row[0],
-                'board_id': row[1],
-                'star_message_id': row[2],
-                'guild_id': row[3],
-                'channel_id': row[4],
-                'author_id': row[5],
-                'current_count': row[6],
-                'forced': row[7],
-                'blocked': row[8],
-            }
-        return None
-
-    def upsert_starboard_post(
-        self,
-        message_id: int,
-        board_id: int,
-        guild_id: int,
-        channel_id: int,
-        author_id: int,
-        star_message_id: int = None,
-        count: int = 0,
-        forced: bool = False,
-        blocked: bool = False
-    ):
-        existing = self.get_starboard_post(message_id, board_id)
-        if existing:
-            update_query = """
-            UPDATE app.starboard_posts
-            SET star_message_id = %s,
-                current_count = %s,
-                forced = %s,
-                blocked = %s,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE message_id = %s AND board_id = %s
-            """
-            self.execute_query(
-                update_query,
-                (star_message_id, count, forced, blocked, message_id, board_id),
-                fetch=False
-            )
-        else:
-            insert_query = """
-            INSERT INTO app.starboard_posts
-            (message_id, board_id, star_message_id, guild_id, channel_id, author_id, current_count, forced, blocked)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
-            """
-            self.execute_query(
-                insert_query,
-                (message_id, board_id, star_message_id, guild_id, channel_id, author_id, count, forced, blocked),
-                fetch=False
-            )
-
-    def update_starboard_post(self, message_id: int, board_id: int, **fields):
-        if not fields:
-            return
-        updates = []
-        params = []
-        for key, value in fields.items():
-            updates.append(f"{key} = %s")
-            params.append(value)
-        updates.append("updated_at = CURRENT_TIMESTAMP")
-        params.extend([message_id, board_id])
-        query = f"""
-        UPDATE app.starboard_posts
-        SET {', '.join(updates)}
-        WHERE message_id = %s AND board_id = %s
-        """
-        self.execute_query(query, tuple(params), fetch=False)
-
-    def delete_starboard_post(self, message_id: int, board_id: int):
-        self.execute_query(
-            "DELETE FROM app.starboard_posts WHERE message_id = %s AND board_id = %s",
-            (message_id, board_id),
-            fetch=False
-        )
-
-    def list_top_starboard_posts(self, board_id: int, limit: int = 10) -> list[dict]:
-        query = """
-        SELECT message_id, star_message_id, channel_id, author_id, current_count, forced, blocked
-        FROM app.starboard_posts
-        WHERE board_id = %s
-        ORDER BY current_count DESC, created_at ASC
-        LIMIT %s
-        """
-        rows = self.execute_query(query, (board_id, limit))
-        return [
-            {
-                'message_id': row[0],
-                'star_message_id': row[1],
-                'channel_id': row[2],
-                'author_id': row[3],
-                'current_count': row[4],
-                'forced': row[5],
-                'blocked': row[6],
-            } for row in rows
-        ]
-
     # Echo log methods
     def log_echo_message(
         self,
@@ -1175,6 +1084,23 @@ class Database:
             ]
         return []
 
+    def get_recent_polls(self, guild_id: int, limit: int = 25) -> list:
+        """Get the most recent polls (active or closed) in a guild, for
+        poll_id autocomplete -- unlike get_active_polls, this includes
+        closed polls since results/wordcloud/stats/reopen all operate on
+        those too."""
+        query = """
+        SELECT id, question, is_active
+        FROM app.polls
+        WHERE guild_id = %s
+        ORDER BY created_at DESC
+        LIMIT %s
+        """
+        results = self.execute_query(query, (guild_id, limit))
+        if results:
+            return [{'id': row[0], 'question': row[1], 'is_active': row[2]} for row in results]
+        return []
+
     # Persistent panel methods
     def save_persistent_panel(self, message_id: int, guild_id: int, channel_id: int,
                                panel_type: str, metadata: Optional[dict] = None):
@@ -1275,7 +1201,19 @@ class Database:
         """Mark a reminder as sent"""
         query = "UPDATE app.reminders SET is_sent = TRUE WHERE id = %s"
         self.execute_query(query, (reminder_id,), fetch=False)
-    
+
+    def get_pending_reminders_for_user(self, user_id: int) -> list[dict]:
+        """Get a user's own not-yet-sent reminders, soonest first -- for
+        /utility remind_cancel's autocomplete and ownership check."""
+        query = """
+        SELECT id, message, remind_at
+        FROM app.reminders
+        WHERE user_id = %s AND is_sent = FALSE
+        ORDER BY remind_at ASC
+        """
+        results = self.execute_query(query, (user_id,))
+        return [{'id': row[0], 'message': row[1], 'remind_at': row[2]} for row in results or []]
+
     def delete_reminder(self, reminder_id: int):
         """Delete a reminder"""
         query = "DELETE FROM app.reminders WHERE id = %s"
@@ -1388,36 +1326,6 @@ class Database:
             ]
         return []
 
-    # Message audit logs (edits/deletions)
-    def _next_message_audit_id(self):
-        return self.execute_query("SELECT COALESCE(MAX(id), 0) + 1 FROM app.message_audit_logs")[0][0]
-
-    def log_message_edit(self, guild_id: int | None, channel_id: int | None, message_id: int | None, user_id: int | None, old_content: str | None, new_content: str | None):
-        """Log a message edit event."""
-        next_id = self._next_message_audit_id()
-        self.execute_query(
-            """
-            INSERT INTO app.message_audit_logs
-            (id, guild_id, channel_id, message_id, user_id, event_type, old_content, new_content)
-            VALUES (%s, %s, %s, %s, %s, 'edit', %s, %s)
-            """,
-            (next_id, guild_id, channel_id, message_id, user_id, old_content, new_content),
-            fetch=False
-        )
-
-    def log_message_delete(self, guild_id: int | None, channel_id: int | None, message_id: int | None, user_id: int | None, old_content: str | None):
-        """Log a message deletion event."""
-        next_id = self._next_message_audit_id()
-        self.execute_query(
-            """
-            INSERT INTO app.message_audit_logs
-            (id, guild_id, channel_id, message_id, user_id, event_type, old_content, new_content)
-            VALUES (%s, %s, %s, %s, %s, 'delete', %s, NULL)
-            """,
-            (next_id, guild_id, channel_id, message_id, user_id, old_content),
-            fetch=False
-        )
-    
     # Saved emoji/sticker methods
     def save_emoji(self, name: str, image_data: bytes, animated: bool, saved_by_user_id: int, 
                    saved_from_guild_id: Optional[int] = None, notes: Optional[str] = None,
@@ -1845,107 +1753,160 @@ class Database:
     # ROLE RULES
     # ========================================================================
     
-    def add_role_rule(self, guild_id: int, rule_name: str, trigger_role_id: int, 
+    _ROLE_RULE_COLUMNS = ("id, rule_name, trigger_role_id, roles_to_add, roles_to_remove, created_at, "
+                          "updated_at, enabled, trigger_role_ids, match_all, undo_when_unmatched")
+
+    @staticmethod
+    def role_rule_signature(trigger_role_ids, roles_to_add, roles_to_remove, match_all=False,
+                            undo_when_unmatched=False) -> tuple:
+        """What a rule does, normalized: two rules with the same signature
+        behave identically. "All" only means something with 2+ triggers, and
+        undo only with roles to add, so those are folded away otherwise."""
+        triggers = tuple(sorted(set(trigger_role_ids)))
+        add = tuple(sorted(set(roles_to_add or [])))
+        remove = tuple(sorted(set(roles_to_remove or [])))
+        return (triggers, bool(match_all) and len(triggers) > 1, add, remove,
+                bool(undo_when_unmatched) and bool(add))
+
+    def save_role_rule(self, guild_id: int, rule_name: str, trigger_role_ids: list[int],
+                       roles_to_add: list[int] = None, roles_to_remove: list[int] = None,
+                       match_all: bool = False, undo_when_unmatched: bool = False,
+                       replaces_rule_id: int = None) -> dict:
+        """Create a rule, or edit one (replaces_rule_id).
+
+        Editing never changes a row in place: the old row is disabled and the
+        new combination becomes a row of its own. If that exact combination
+        already exists (say, an earlier version of this rule), it's
+        re-enabled instead of duplicated, so switching back is lossless.
+
+        Returns {"action": "unchanged" | "reenabled" | "created", "id": ...}.
+        """
+        sig = self.role_rule_signature(trigger_role_ids, roles_to_add, roles_to_remove,
+                                       match_all, undo_when_unmatched)
+        _, match_all, _, _, undo = sig
+        # Keep the caller's order (the server's role order) for display; the
+        # signature above is order-independent for comparing rules.
+        def unique(ids):
+            return list(dict.fromkeys(ids or []))
+        triggers, add, remove = unique(trigger_role_ids), unique(roles_to_add), unique(roles_to_remove)
+        if not triggers:
+            raise ValueError("a rule needs at least one trigger role")
+
+        rules = self.get_role_rules(guild_id, enabled_only=False)
+        same = next((r for r in rules if self.role_rule_signature(
+            r['trigger_role_ids'], r['roles_to_add'], r['roles_to_remove'],
+            r['match_all'], r['undo_when_unmatched']) == sig), None)
+
+        if same and same['enabled'] and same['id'] == replaces_rule_id:
+            return {"action": "unchanged", "id": same['id']}
+
+        if same:
+            self.execute_query(
+                "UPDATE app.role_rules SET enabled = TRUE, updated_at = CURRENT_TIMESTAMP "
+                "WHERE guild_id = %s AND id = %s",
+                (guild_id, same['id']), fetch=False)
+            result = {"action": "reenabled", "id": same['id']}
+        else:
+            max_id = self.execute_query("SELECT COALESCE(MAX(id), 0) FROM app.role_rules")
+            new_id = (max_id[0][0] if max_id else 0) + 1
+            # rule_name is a display label but must be unique per guild; a
+            # truncated or otherwise clashing label gets the id appended.
+            name = rule_name[:100]
+            if any(r['rule_name'] == name for r in rules):
+                suffix = f" #{new_id}"
+                name = name[:100 - len(suffix)] + suffix
+            self.execute_query(
+                """
+                INSERT INTO app.role_rules
+                    (id, guild_id, rule_name, trigger_role_id, trigger_role_ids, roles_to_add, roles_to_remove,
+                     match_all, undo_when_unmatched, enabled, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, CURRENT_TIMESTAMP)
+                """,
+                (new_id, guild_id, name, triggers[0], ','.join(map(str, triggers)),
+                 ','.join(map(str, add)), ','.join(map(str, remove)), match_all, undo),
+                fetch=False)
+            result = {"action": "created", "id": new_id}
+
+        if replaces_rule_id and replaces_rule_id != result["id"]:
+            self.disable_role_rule(guild_id, replaces_rule_id)
+        return result
+
+    def combine_role_rules(self, guild_id: int, rule_name: str, rules: list[dict], extra_triggers=()) -> dict:
+        """Fold rules with the same effect into one rule with all their
+        triggers (plus extra_triggers). The first rule is the one replaced;
+        the others are disabled, so each can be switched back like any edit."""
+        triggers = []
+        for t in [t for r in rules for t in (r.get('trigger_role_ids') or [r['trigger_role_id']])] + list(extra_triggers):
+            if t not in triggers:
+                triggers.append(t)
+        first = rules[0]
+        result = self.save_role_rule(guild_id, rule_name, triggers, first['roles_to_add'], first['roles_to_remove'],
+                                     replaces_rule_id=first['id'])
+        for rule in rules[1:]:
+            if rule['id'] != result['id']:
+                self.disable_role_rule(guild_id, rule['id'])
+        return result
+
+    def add_role_rule(self, guild_id: int, rule_name: str, trigger_role_id: int,
                       roles_to_add: list[int] = None, roles_to_remove: list[int] = None):
-        """
-        Add or update a role rule.
-        
-        Args:
-            guild_id: Guild ID
-            rule_name: Name for this rule (e.g., "verified_roles")
-            trigger_role_id: Role ID that triggers this rule when added
-            roles_to_add: List of role IDs to add when triggered
-            roles_to_remove: List of role IDs to remove when triggered
-        """
-        roles_to_add = roles_to_add or []
-        roles_to_remove = roles_to_remove or []
-        
-        # Convert lists to comma-separated strings
-        add_str = ','.join(str(rid) for rid in roles_to_add) if roles_to_add else ''
-        remove_str = ','.join(str(rid) for rid in roles_to_remove) if roles_to_remove else ''
-        
-        # Generate ID from MAX + 1
-        max_id_query = "SELECT COALESCE(MAX(id), 0) FROM app.role_rules"
-        max_id_result = self.execute_query(max_id_query)
-        new_id = (max_id_result[0][0] if max_id_result else 0) + 1
-        
-        query = """
-        INSERT INTO app.role_rules (id, guild_id, rule_name, trigger_role_id, roles_to_add, roles_to_remove, updated_at)
-        VALUES (%s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
-        ON CONFLICT (guild_id, rule_name) 
-        DO UPDATE SET 
-            trigger_role_id = EXCLUDED.trigger_role_id,
-            roles_to_add = EXCLUDED.roles_to_add,
-            roles_to_remove = EXCLUDED.roles_to_remove,
-            updated_at = CURRENT_TIMESTAMP
-        """
-        self.execute_query(query, (new_id, guild_id, rule_name, trigger_role_id, add_str, remove_str), fetch=False)
-    
-    def remove_role_rule(self, guild_id: int, rule_name: str):
-        """Remove a role rule by name."""
-        query = "DELETE FROM app.role_rules WHERE guild_id = %s AND rule_name = %s"
-        self.execute_query(query, (guild_id, rule_name), fetch=False)
-    
-    def get_role_rules(self, guild_id: int):
-        """Get all role rules for a guild."""
-        query = """
-        SELECT id, rule_name, trigger_role_id, roles_to_add, roles_to_remove, created_at, updated_at
-        FROM app.role_rules
-        WHERE guild_id = %s
-        ORDER BY rule_name
-        """
+        """Older single-trigger API (scripts/migrate_role_rules.py): replaces
+        the active one-trigger rule for this role, if there is one."""
+        current = next((r for r in self.get_role_rules(guild_id)
+                        if r['trigger_role_ids'] == [trigger_role_id]), None)
+        return self.save_role_rule(guild_id, rule_name, [trigger_role_id], roles_to_add, roles_to_remove,
+                                   replaces_rule_id=current['id'] if current else None)
+
+    def disable_role_rule(self, guild_id: int, rule_id: int):
+        self.execute_query(
+            "UPDATE app.role_rules SET enabled = FALSE, updated_at = CURRENT_TIMESTAMP "
+            "WHERE guild_id = %s AND id = %s",
+            (guild_id, rule_id), fetch=False)
+
+    def remove_role_rule_by_id(self, guild_id: int, rule_id: int):
+        self.execute_query("DELETE FROM app.role_rules WHERE guild_id = %s AND id = %s",
+                           (guild_id, rule_id), fetch=False)
+
+    def get_role_rules(self, guild_id: int, enabled_only: bool = True):
+        """Get role rules for a guild. By default only enabled ones; disabled
+        rows are earlier versions kept so saving one again re-enables it."""
+        query = f"SELECT {self._ROLE_RULE_COLUMNS} FROM app.role_rules WHERE guild_id = %s" \
+            + (" AND enabled = TRUE" if enabled_only else "") + " ORDER BY rule_name"
         results = self.execute_query(query, (guild_id,))
-        
-        if results:
-            rules = []
-            for row in results:
-                # Parse comma-separated strings back to lists of ints
-                add_str = row[3] or ''
-                remove_str = row[4] or ''
-                
-                add_ids = [int(rid) for rid in add_str.split(',') if rid] if add_str else []
-                remove_ids = [int(rid) for rid in remove_str.split(',') if rid] if remove_str else []
-                
-                rules.append({
-                    'id': row[0],
-                    'rule_name': row[1],
-                    'trigger_role_id': row[2],
-                    'roles_to_add': add_ids,
-                    'roles_to_remove': remove_ids,
-                    'created_at': row[5],
-                    'updated_at': row[6]
-                })
-            return rules
-        return []
-    
+        return [self._row_to_role_rule(row) for row in results] if results else []
+
     def get_role_rule(self, guild_id: int, rule_name: str):
-        """Get a specific role rule."""
-        query = """
-        SELECT id, rule_name, trigger_role_id, roles_to_add, roles_to_remove, created_at, updated_at
-        FROM app.role_rules
-        WHERE guild_id = %s AND rule_name = %s
-        """
-        result = self.execute_query(query, (guild_id, rule_name))
-        
-        if result:
-            row = result[0]
-            # Parse comma-separated strings back to lists of ints
-            add_str = row[3] or ''
-            remove_str = row[4] or ''
-            
-            add_ids = [int(rid) for rid in add_str.split(',') if rid] if add_str else []
-            remove_ids = [int(rid) for rid in remove_str.split(',') if rid] if remove_str else []
-            
-            return {
-                'id': row[0],
-                'rule_name': row[1],
-                'trigger_role_id': row[2],
-                'roles_to_add': add_ids,
-                'roles_to_remove': remove_ids,
-                'created_at': row[5],
-                'updated_at': row[6]
-            }
-        return None
+        """A rule by its label, enabled or not (scripts/migrate_role_rules.py)."""
+        result = self.execute_query(
+            f"SELECT {self._ROLE_RULE_COLUMNS} FROM app.role_rules WHERE guild_id = %s AND rule_name = %s",
+            (guild_id, rule_name))
+        return self._row_to_role_rule(result[0]) if result else None
+
+    def get_role_rule_by_id(self, guild_id: int, rule_id: int):
+        result = self.execute_query(
+            f"SELECT {self._ROLE_RULE_COLUMNS} FROM app.role_rules WHERE guild_id = %s AND id = %s",
+            (guild_id, rule_id))
+        return self._row_to_role_rule(result[0]) if result else None
+
+    @staticmethod
+    def _id_list(text):
+        return [int(x) for x in (text or '').split(',') if x.strip()]
+
+    @classmethod
+    def _row_to_role_rule(cls, row):
+        triggers = cls._id_list(row[8] if len(row) > 8 else None) or [row[2]]
+        return {
+            'id': row[0],
+            'rule_name': row[1],
+            'trigger_role_id': triggers[0],
+            'trigger_role_ids': triggers,
+            'roles_to_add': cls._id_list(row[3]),
+            'roles_to_remove': cls._id_list(row[4]),
+            'created_at': row[5],
+            'updated_at': row[6],
+            'enabled': row[7] if len(row) > 7 and row[7] is not None else True,
+            'match_all': bool(row[9]) if len(row) > 9 else False,
+            'undo_when_unmatched': bool(row[10]) if len(row) > 10 else False,
+        }
 
     # ========================================================================
     # CONDITIONAL ROLE ASSIGNMENTS
@@ -2095,11 +2056,14 @@ class Database:
         return None
     
     def get_conditional_role_eligible_users(self, guild_id: int, role_id: int):
-        """Get all users eligible for a specific conditional role."""
+        """Get all users eligible for a specific conditional role (includes
+        deferred users -- presence in this table means eligible/queued,
+        the deferred-vs-ready distinction lives only in `notes`, see
+        build_conditional_role_configs_embed)."""
         query = """
         SELECT user_id, marked_at, marked_by_user_id, notes
         FROM app.conditional_role_eligibility
-        WHERE guild_id = %s AND role_id = %s AND eligible = TRUE
+        WHERE guild_id = %s AND role_id = %s
         ORDER BY marked_at DESC
         """
         results = self.execute_query(query, (guild_id, role_id))
@@ -2121,7 +2085,7 @@ class Database:
         query = """
         SELECT role_id, marked_at, marked_by_user_id, notes
         FROM app.conditional_role_eligibility
-        WHERE guild_id = %s AND user_id = %s AND eligible = TRUE
+        WHERE guild_id = %s AND user_id = %s
         ORDER BY marked_at DESC
         """
         results = self.execute_query(query, (guild_id, user_id))
@@ -2157,12 +2121,14 @@ class Database:
 
         If role_id is provided, results are filtered to that role.
         """
+        # %% is a literal % here: with parameters, psycopg2 treats a bare %
+        # as a placeholder (a bare one raised "tuple index out of range").
         query = """
         SELECT entity_id, setting_name, updated_at
         FROM app.user_settings
         WHERE entity_type = 'user'
           AND guild_id = %s
-          AND setting_name LIKE 'conditional_role_override_%'
+          AND setting_name LIKE 'conditional_role_override_%%'
           AND LOWER(setting_value) = 'true'
         ORDER BY updated_at DESC
         """
@@ -2387,8 +2353,110 @@ class Database:
         DELETE FROM app.rules_agreement
         WHERE guild_id = %s
         """
-        
+
         self.execute_query(query, (guild_id,), fetch=False)
+
+    def record_rules_agreement(self, guild_id: int, user_id: int, message_id: int):
+        """Persist that a user reacted to a tracked rules message, independent
+        of the live reaction -- rules_reaction_cleanup_on_verify_enabled removes
+        the actual reaction once someone is verified, so /verify check needs
+        this to keep showing them as agreed afterward. Re-reacting (e.g. after
+        a rejoin) clears any prior left_at, since that's a fresh agreement."""
+        query = """
+        INSERT INTO app.rules_agreement_log (guild_id, user_id, message_id, reacted_at, left_at)
+        VALUES (%s, %s, %s, CURRENT_TIMESTAMP, NULL)
+        ON CONFLICT (guild_id, user_id, message_id) DO UPDATE SET
+            reacted_at = CURRENT_TIMESTAMP,
+            left_at = NULL
+        """
+        self.execute_query(query, (guild_id, user_id, message_id), fetch=False)
+
+    def mark_rules_agreement_left(self, guild_id: int, user_id: int):
+        """Flags a departed user's persisted rules-agreement rows as left.
+        Their prior agreement stays visible for history, but won't count
+        toward current status unless they re-react after rejoining."""
+        query = """
+        UPDATE app.rules_agreement_log
+        SET left_at = CURRENT_TIMESTAMP
+        WHERE guild_id = %s AND user_id = %s AND left_at IS NULL
+        """
+        self.execute_query(query, (guild_id, user_id), fetch=False)
+
+    def get_rules_agreement_log_for_user(self, guild_id: int, user_id: int) -> dict:
+        """Maps message_id -> left_at for a user's persisted agreement rows.
+        left_at is None while the agreement is still active (counts as
+        agreed), or a timestamp if they left the server after agreeing and
+        haven't re-reacted since (doesn't count as agreed)."""
+        query = """
+        SELECT message_id, left_at
+        FROM app.rules_agreement_log
+        WHERE guild_id = %s AND user_id = %s
+        """
+        results = self.execute_query(query, (guild_id, user_id))
+        return {row[0]: row[1] for row in results or []}
+
+    def set_member_departure_roles(self, guild_id: int, user_id: int, roles: list):
+        """Replaces a member's departure-role snapshot with their current
+        roles at the moment they leave -- always reflects the most recent
+        departure, not a running history across every departure."""
+        self.execute_query(
+            "DELETE FROM app.member_departure_roles WHERE guild_id = %s AND user_id = %s",
+            (guild_id, user_id), fetch=False,
+        )
+        if not roles:
+            return
+        query = """
+        INSERT INTO app.member_departure_roles (guild_id, user_id, role_id, role_name, left_at)
+        VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP)
+        """
+        self.execute_many(query, [(guild_id, user_id, role_id, role_name) for role_id, role_name in roles])
+
+    def get_member_departure_roles(self, guild_id: int, user_id: int) -> list:
+        """Roles a member held the last time they left this server -- lets
+        staff check this without digging through tickets, and is the
+        source of truth for sticky-role reassignment on verification."""
+        query = """
+        SELECT role_id, role_name, left_at
+        FROM app.member_departure_roles
+        WHERE guild_id = %s AND user_id = %s
+        ORDER BY role_name
+        """
+        results = self.execute_query(query, (guild_id, user_id))
+        return [{'role_id': row[0], 'role_name': row[1], 'left_at': row[2]} for row in results or []]
+
+    def clear_member_departure_role(self, guild_id: int, user_id: int, role_id: int):
+        """Removes one role from a member's departure snapshot once it's
+        been reassigned on verification, so it isn't reassigned again from
+        the same stale snapshot if they're re-verified later."""
+        self.execute_query(
+            "DELETE FROM app.member_departure_roles WHERE guild_id = %s AND user_id = %s AND role_id = %s",
+            (guild_id, user_id, role_id), fetch=False,
+        )
+
+    def add_verify_sticky_role(self, guild_id: int, role_id: int):
+        """Marks a role as "reassign on verification if the member held it
+        when they last left" -- the allow-list checked by sticky-role
+        reassignment, so nothing gets restored unless an admin opted it in."""
+        query = """
+        INSERT INTO app.verify_sticky_roles (guild_id, role_id)
+        VALUES (%s, %s)
+        ON CONFLICT (guild_id, role_id) DO NOTHING
+        """
+        self.execute_query(query, (guild_id, role_id), fetch=False)
+
+    def remove_verify_sticky_role(self, guild_id: int, role_id: int):
+        self.execute_query(
+            "DELETE FROM app.verify_sticky_roles WHERE guild_id = %s AND role_id = %s",
+            (guild_id, role_id), fetch=False,
+        )
+
+    def get_verify_sticky_roles(self, guild_id: int) -> list:
+        """Role ids configured to be reassigned on verification."""
+        results = self.execute_query(
+            "SELECT role_id FROM app.verify_sticky_roles WHERE guild_id = %s",
+            (guild_id,),
+        )
+        return [row[0] for row in results or []]
 
 # Global database instance
 db = Database()

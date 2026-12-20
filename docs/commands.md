@@ -2,100 +2,94 @@
 
 This page summarizes BradBot's slash commands and right-click "Apps" context menus. For quick end-user/mod walkthroughs see `docs/user-guide.md` and `docs/mod-guide.md`.
 
-## Admin (`/admin …`)
+**Who sees what.** Discord can only hide a whole top-level command, not single subcommands. `/admin` is shown only to Administrators, `/permissions` only to members with Manage Roles, and `/emoji` only to members with Manage Expressions. Everything else is listed for everyone; commands inside those groups that need more (e.g. the admin-only `/permissions conditional`) still check when run. Admins can adjust visibility per role under Server Settings → Integrations → BradBot.
 
-Five subgroups, mostly admin/owner-only:
+## Admin (`/admin …`, Administrators)
 
-- **panels** — `settings_menu` / `settings_panel` (ephemeral vs. persistent server settings UI), `commands_menu` / `commands_panel` (ephemeral vs. persistent command-toggle UI).
-- **config** — `counting_config` (set/reset counting channel, optional 24h penalty role, starting number, or disable), `counting_set_number` (adjust the next expected number), `level_settings` (level-role naming, verified/unverified roles).
-- **tools** — `loadboosterroles` / `saveboosterrole` (manage saved booster-role data), `shiftrole` (nudge a role up/down one position), `kick_inactive_level` (kick members with a level role who've gone quiet), `mirror_add` / `mirror_remove` / `mirror_list` / `mirror_copy_existing` (message mirroring between channels), `assignlvl0`, `kickunverified`, `delete_role`.
-- **booster** (requires Manage Roles) — `exclude` / `include` / `list` — stop a specific role from ever being auto-detected as someone's booster role (useful when a role like Admin happens to have only one holder and would otherwise match the "one member" heuristic). `exclude` also purges any saved DB record already tracking that role as someone's booster role, so it can't later get recreated from stale data. `exclude_user` / `include_user` / `list_users` — stop the bot from auto-creating/restoring a role for a specific user when they boost (they can still get one via `/booster customize` or `/booster restore` if run manually).
-- **ops** — `sync` (force slash-command sync; text fallback `:resync`), `command_ban` / `command_unban` / `command_disable` / `command_enable` (per-user or per-server command gating), `sql` (bot owner only), `auditlog`, `tasklogs` (bot owner only).
+- **panels** — `settings` (server settings menu, or `persistent: True` to post a panel), `command_toggles` (turn echo/TTS on or off for the server, same menu/panel choice).
+- **config** — `counting_config` (pick the counting channel and penalty role, `next_number` to set the next expected number, or `disable`), `level_settings` (verified/unverified roles and the verification category).
+- **tools** — `loadboosterroles` / `saveboosterrole` (saved booster-role data), `shiftrole` (nudge a role up/down one position), `kick_inactive_level`, `mirror` (no options lists the mirrors; `action: Add/Remove` with source and target channels changes them), `mirror_copy_existing`, `kickunverified`, `delete_role`.
+- **booster** (Manage Roles) — `exclude` (stop a role from ever being treated as someone's booster role, or include it again; also purges saved data tracking it) and `list` (excluded roles and the users excluded from automatic booster roles; users are excluded with the right-click menus below).
+- **ops** — `sync` (force slash-command sync; text fallback `:resync`), `command_ban` (ban/unban a user from echo or TTS), `sql` (bot owner), `auditlog`, `tasklogs` (bot owner), `refresh_cookies` (YouTube cookies for media downloads; bot owner).
 
 **Apps (right-click a message/user):**
 
 - **Mirror This Message** — manually mirror one message.
 - **Ban Author From Command** — ban the author of a message from a specific command.
-- **Restore Booster Role** / **Edit Booster Role** (both require Manage Roles) — admin equivalents of `/booster restore` and `/booster customize` for another member. Restore works even if they aren't currently boosting (e.g. recovering an accidentally-deleted role) — if they're not actually boosting (and you're not the bot owner testing), it recreates the role from saved data without assigning it to them, since handing out the booster-perk role to a non-booster wouldn't be appropriate.
+- **Restore Booster Role** / **Edit Booster Role** (Manage Roles) — admin equivalents of `/booster role restore` and `/booster role customize` for another member. Restore works even if they aren't boosting (it then recreates the role from saved data without assigning it).
+- **Exclude From Booster** / **Include In Booster** — stop (or resume) automatic booster roles for a user.
 - **Test Booster Role** — diagnostic for role hierarchy/positioning (bot owner only).
 
-## Permissions (`/permissions …`)
+## Permissions (`/permissions …`, Manage Roles)
 
-Four subgroups plus a top-level `mute`:
-
-- **channel** — `access` (allow/deny one user), `restriction_set` / `restriction_remove` / `restriction_list` / `restriction_apply` (standing role-based rules), `visibility` (see what a user or role can/can't see).
-- **role** — `set` (add/remove one role), `temp` (timed role grant, auto-removed), `schedule` / `schedule_list` / `schedule_delete` (queue a future role change).
-- **conditional** — `configure` / `remove_config` / `list` / `list_eligible` / `set_eligibility` / `check` / `set_override` / `list_overrides` / `assign` / `bulk_check` — role grants gated on eligibility, with blocking/deferral overrides.
-- **automation** — `configure` / `remove` / `list` / `check_all` — trigger-role automation rules.
-- **deny** — `add` / `remove` / `check` / `list` / `log_set` / `log_test` / `log_clear` — permanently block a user from ever receiving a specific role.
-- **mute** — create/configure a server-wide mute role.
+- **mute** (Administrator) — create/configure a server-wide mute role.
+- **channel** (Administrator) — `access` (allow/deny one user), `restriction` (add, change or remove a role-based channel restriction in a form), `restriction_list` (the restrictions, with **Apply to current members** and a per-channel apply dropdown), `visibility` (what a user or role can/can't see).
+- **role** — `set` (add/remove one role), `temp` (timed role grant, auto-removed), `schedule` (queue a future role change), `schedule_list` (the queue, with a dropdown to delete pending changes).
+- **conditional** (Administrator) — role grants gated on eligibility, with blocking/deferral roles:
+  - `configure <role>` — blocking/deferral roles for a conditional role.
+  - `list` — every conditional role; pick one to see its eligible members and overrides, with **Edit** and **Remove** buttons.
+  - `member <user> <role>` — where a member stands (has the role, eligible, override, blocking/deferral roles held), with **Grant**, **Revoke eligibility** and **Override on/off** buttons.
+  - `bulk_check` — scan everyone against every conditional role (dry run by default).
+- **automation** (Administrator) — `configure` / `remove` / `list` / `apply_all` — auto-role rules: when a member has any (or all) of a rule's trigger roles, add/remove roles, optionally taking added roles back once they no longer match. `configure` previews the rule in plain English before saving; `list` shows each rule as a sentence and can combine rules that do the same thing; `apply_all` checks every member (its default dry run is the read-only compliance report). If rules disagree about a role, removal wins.
+- **deny** — `set` (deny or allow a user a role, in a form), `list` (entries, filterable; give both a user and a role to check one pair), `log` (attempt logging for a user+role: set, test or clear).
 
 **Apps:** **Check Channel Access** (right-click a user) — same as `/permissions channel visibility` for that user.
 
-## Booster (`/booster …`)
+## Booster (`/booster role …`)
 
-- **role** subgroup: `restore` (recreate your role if it's missing/broken and reapply saved icon/colors), `customize` (opens a Modal for name, a merged Colors field, an Off/On Holographic dropdown, icon upload, and an Off/On Clear Icon dropdown — see `docs/user-guide.md` for details).
-- Bot owner can use both even without an active boost, to test behavior.
+- `restore` (recreate your role if it's missing/broken and reapply saved icon/colors), `customize` (name, colors, holographic, icon; see `docs/user-guide.md`).
+- The bot owner can use both without an active boost, to test.
 
-## Emoji (`/emoji …`)
+## Emoji (`/emoji …`, Manage Expressions)
 
-- Top-level: `save`/`load`/`list`/`saveserver`/`delete` under **db** (saved emoji/sticker catalog), plus `upload` (from an image URL), `rename`, `remove`.
+- `upload` (from an image URL), `rename`, `remove`, and under **db** (the saved emoji/sticker catalog): `save`, `load`, `list`, `saveserver`, `delete` (bot owner).
 
 **Apps:**
 
-- **Copy Emoji From Message** — grab an emoji used in a message.
-- **Copy Emoji From Reaction** — grab an emoji someone reacted with.
+- **Copy Emoji From Message** / **Copy Emoji From Reaction** — grab an emoji used in a message or reaction.
 - **Create Emoji From Attachment** — turn an attached image into a server emoji.
 - **Save Emojis To Database** — save all emoji in a message to the catalog.
 
 ## Poll (`/poll …`)
 
-- `create` (requires *Create Polls* permission), `results`, `stats`, `wordcloud` — build and analyze text-response polls.
-- `toggle_show_responses`, `close`, `reopen`, `refresh`, `list` — manage presentation and lifecycle.
+- `create` (opens a form), `results` (text, bar chart or word cloud), `list` (active polls).
+- `manage <poll>` — **Close/Reopen**, **Show/Hide responses** and **Refresh buttons** for one poll. For the poll's creator or anyone with Manage Messages.
 
 ## Alarm (`/alarm …`)
 
-- `set` (opens a form for time/message/repeat/TTS), `list`, `cancel`.
+- `set` (opens a form for time/message/repeat/TTS), `list` (scheduled alarms, with a dropdown to cancel one or all).
 
 ## Birthday (`/birthday …`)
 
-- **channel**: `set` / `clear` — where announcements post.
-- Top-level: `set` (your own birthday), `clear`, `set_for` (set for another user), `month` (list birthdays in a month), `age` (list users by age), `list` (all birthdays).
+- `set` (your birthday; with `user`, someone else's — needs Manage Server), `clear`, `list` (everyone; or one `user`, a `month`, or an `age`).
+- **channel** `set` — where announcements post (or `clear: True`).
 
 ## Convert (`/convert …`)
 
-- `testosterone`, `temperature`, `length`, `weight`, `liquid`, `currency` (live exchange rates), `timezone`, `shoe` (handles men's/women's and multiple regions).
+- `testosterone`, `temperature`, `length`, `weight`, `liquid`, `currency` (live exchange rates), `timezone`, `shoe` (men's/women's and multiple regions).
 
 ## Verify (`/verify …`)
 
 Rules-agreement tracking:
 
-- `setup` (paste rules-message link(s) to track), `set_verified_role`, `check` (a user's agreement status), `status`, `remove_on_verify` / `remove_on_leave` (auto-cleanup toggles), `cleanup` (`dry_run` to preview), `clear` (wipe config).
+- `settings` (Administrator) — verified role, cleanup toggles, tracked rules-message links, and **who can use `/verify check`** besides admins (empty = everyone). `show: True` displays the current setup to anyone, with a **Stop tracking** button for admins.
+- `sticky_roles` (Administrator) — roles given back on verification if the member had them when they last left.
+- `check <user>` — which tracked rules messages a user reacted to, with **Refresh** and an admin-only **Roles when they last left** button.
+- `cleanup` (Administrator) — remove tracked rules reactions for verified and/or departed users (`dry_run` to preview).
 
 ## Settings (`/settings menu`)
 
-- Opens a user-level settings UI. (No other top-level settings commands remain — booster/notification toggles live elsewhere or were retired.)
-
-## Starboard (`/starboard …`)
-
-- `set` (channel + emoji + threshold, incl. NSFW toggle), `list`, `delete`, `top` (most-starred messages for a board).
-
-**Apps (requires Manage Messages — hidden from the menu by default for anyone without it):**
-
-- **Force to Starboard** — post immediately, ignoring the threshold.
-- **Block from Starboard** / **Unblock from Starboard** — permanently exclude/re-allow a message.
-
-All three error immediately if the server has no starboard configured yet (`/starboard set` first).
+- Opens a user-level settings UI.
 
 ## Utility (`/utility …`)
 
-- `remind` (natural-language reminder, DMs you), `timer` (visible countdown), `refresh_cookies` (YouTube cookies for media downloads).
+- `remind` (reminder, DMs you), `remind_cancel`, `timer` (visible countdown).
 
 ## Voice (`/voice …`)
 
 - `join` / `leave` — manage the VC connection.
 - `tts` — queue Polly TTS with optional `voice`, `engine`, `language`, `announce_author`, `post_text`.
-- `show_tts_options` / `filter_voices` / `debug_tts` (admin) — browse voices or debug audio.
+- `tts_options` — every TTS option, or with `language` / `engine` / `gender` the matching voices. `debug_tts` (admin) — synthesize a test file.
 
 ## Issues (`/issues panel`)
 
@@ -115,13 +109,14 @@ When BradBot replaces a posted link (Twitter/X, TikTok, Instagram, Reddit, etc.)
 - **Edit Bot Message** — edit the replacement text in a Modal (re-run through link replacement; `-# …` embed helper lines preserved).
 - **Delete Bot Message** — delete it (only works if you're the original sender).
 
-## Reactions (Apps only)
+## Reactions and rules (Apps only)
 
 - **Check Reactions** (right-click a message) — see who reacted, optionally filtered to one user or emoji.
+- **Track For Rules Agreement** / **Untrack From Rules Agreement** (right-click a message) — add or remove a rules message for `/verify`.
 
 ## Standalone Slash Commands
 
 - **/echo** — repeat a message (optional `allow_mentions`; when off, sent silently with mentions suppressed).
 - **/timestamp** — generate Discord timestamps from date/time input.
 
-Need more specifics? Read the relevant `commands/<domain>/` package in the repo, or update this page with new features.
+Need more specifics? Read the relevant `commands/<domain>/` package in the repo.

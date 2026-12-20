@@ -8,6 +8,8 @@ import asyncio
 
 import discord
 
+from utils.embeds import add_attachment_links
+
 from utils.logger import logger
 from database import db
 from utils.interaction_helpers import send_error, send_success, error_response
@@ -111,18 +113,7 @@ async def mirror_message_to_channel(
     embed.set_author(name=original_msg.author.display_name, icon_url=original_msg.author.display_avatar.url)
     embed.set_footer(text=f"Mirrored from #{original_msg.channel.name}")
 
-    if original_msg.attachments:
-        attachment_text = "\n\n**Attachments:**\n" + "\n".join(
-            f"[{att.filename}]({att.url})" for att in original_msg.attachments
-        )
-        if len(embed.description + attachment_text) <= 4096:
-            embed.description += attachment_text
-        else:
-            embed.add_field(
-                name="📎 Attachments",
-                value="\n".join(f"[{att.filename}]({att.url})" for att in original_msg.attachments[:10]),
-                inline=False,
-            )
+    add_attachment_links(embed, original_msg.attachments)
 
     embeds_to_send = [embed] + list(original_msg.embeds[:9])
 
