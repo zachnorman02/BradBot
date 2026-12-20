@@ -118,3 +118,14 @@ def test_combining_production_like_rules_changes_nothing_for_members(db):
             assert (a.to_add, a.to_remove) == (b.to_add, b.to_remove), member
 
     assert combinable_groups(after) == []     # nothing left to combine
+
+
+def test_conditional_role_overrides_query_runs(db):
+    """The LIKE pattern's % must be escaped for psycopg2; unescaped, this
+    raised IndexError and broke /permissions conditional list's details
+    and bulk_check."""
+    db.set_conditional_role_override(G, 20, 7, True)
+    db.set_conditional_role_override(G, 21, 7, False)
+    db.set_conditional_role_override(G, 22, 8, True)
+    assert [o['user_id'] for o in db.get_conditional_role_overrides(G, 7)] == [20]
+    assert {(o['user_id'], o['role_id']) for o in db.get_conditional_role_overrides(G)} == {(20, 7), (22, 8)}

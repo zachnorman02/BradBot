@@ -2121,12 +2121,14 @@ class Database:
 
         If role_id is provided, results are filtered to that role.
         """
+        # %% is a literal % here: with parameters, psycopg2 treats a bare %
+        # as a placeholder (a bare one raised "tuple index out of range").
         query = """
         SELECT entity_id, setting_name, updated_at
         FROM app.user_settings
         WHERE entity_type = 'user'
           AND guild_id = %s
-          AND setting_name LIKE 'conditional_role_override_%'
+          AND setting_name LIKE 'conditional_role_override_%%'
           AND LOWER(setting_value) = 'true'
         ORDER BY updated_at DESC
         """
