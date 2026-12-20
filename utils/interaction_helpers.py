@@ -3,7 +3,6 @@ Common response helpers for Discord interactions
 Reduces code duplication across command files
 """
 import discord
-from typing import Optional
 
 
 async def send_error(

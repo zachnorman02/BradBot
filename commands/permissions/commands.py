@@ -14,7 +14,7 @@ from commands.permissions.automation_commands import PermissionsAutomationGroup
 from commands.permissions.deny_commands import PermissionsDenyGroup
 from database import db
 from utils.logger import logger
-from utils.interaction_helpers import send_error, error_response
+from utils.interaction_helpers import error_response
 
 
 class PermissionsGroup(GuildOnlyGroup):

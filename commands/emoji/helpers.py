@@ -8,7 +8,6 @@ import re
 
 import discord
 
-from database import db
 from utils.http_download import download_bytes
 from utils.interaction_helpers import has_permission_or_owner
 
@@ -22,12 +21,6 @@ async def check_emoji_permissions(interaction: discord.Interaction) -> str | Non
     if not interaction.guild.me.guild_permissions.manage_emojis_and_stickers:
         return "I don't have 'Manage Expressions' permission to create/edit emojis or stickers."
     return None
-
-
-def parse_index_selection(which: str, max_len: int) -> list[int]:
-    """Parse a '2' or '1,3' style 1-based index string into valid 0-based indices."""
-    indices = [int(i.strip()) - 1 for i in which.split(",") if i.strip().isdigit()]
-    return [i for i in indices if 0 <= i < max_len]
 
 
 async def create_emoji_or_sticker_with_overwrite(

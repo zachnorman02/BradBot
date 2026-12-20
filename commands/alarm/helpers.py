@@ -3,7 +3,6 @@ commands/alarm_commands.py -- background-task logic, not command-shape) plus
 pure time/interval parsing helpers used by the `set` modal.
 """
 import asyncio
-import uuid
 import datetime as dt
 import tempfile
 import subprocess

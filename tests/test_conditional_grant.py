@@ -5,7 +5,6 @@ eligible itself, and keeps the override / blocking / deferral behaviour.
 import asyncio
 import os
 import sys
-import types
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -114,7 +113,6 @@ def test_member_status_reports_blocking_and_override():
 # --- the member panel -----------------------------------------------------------
 
 def test_member_panel_buttons_refresh_the_status(monkeypatch):
-    import discord
     from commands.permissions import views
     role = _role(10)
     user = SimpleNamespace(id=20, mention="<@20>", roles=[], add_roles=AsyncMock())

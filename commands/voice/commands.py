@@ -4,7 +4,6 @@ to the command -- a real bug); `engine` is now a proper Choice instead of a
 free-text guess. Autocomplete can't run inside a Modal, so `tts` stays a
 slash command rather than moving to one -- the autocomplete fix gives better
 discoverability than a Modal would here anyway."""
-import asyncio
 import os
 import tempfile
 import traceback

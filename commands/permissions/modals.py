@@ -1,6 +1,6 @@
 """Modals for the permissions domain -- both replace what used to be
 comma-separated role-list *string* slash-command params with a small form,
-using the shared utils.role_parsing.parse_role_list for resolution.
+using role pickers instead of comma-separated text.
 """
 import datetime as dt
 
@@ -8,8 +8,7 @@ import discord
 
 from database import db
 from commands.permissions.helpers import record_role_deny_attempt, rule_name_for_ids
-from utils.role_parsing import parse_role_list
-from utils.interaction_helpers import send_error, send_success, error_response
+from utils.interaction_helpers import send_error, error_response
 from utils.role_permissions import check_role_hierarchy
 from utils.timestamp_helpers import create_discord_timestamp
 from utils.logger import logger

@@ -1857,11 +1857,6 @@ class Database:
             "WHERE guild_id = %s AND id = %s",
             (guild_id, rule_id), fetch=False)
 
-    def remove_role_rule(self, guild_id: int, rule_name: str):
-        """Remove a role rule by name."""
-        query = "DELETE FROM app.role_rules WHERE guild_id = %s AND rule_name = %s"
-        self.execute_query(query, (guild_id, rule_name), fetch=False)
-
     def remove_role_rule_by_id(self, guild_id: int, rule_id: int):
         self.execute_query("DELETE FROM app.role_rules WHERE guild_id = %s AND id = %s",
                            (guild_id, rule_id), fetch=False)
